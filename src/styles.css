@@ -441,3 +441,64 @@ h1 { margin: 14px 0 12px; font: 700 clamp(32px, 4vw, 47px)/1.1 Inter, ui-sans-se
 .mcp-approval-actions { display: flex; justify-content: flex-end; gap: 8px; }
 @media (max-width: 1000px) { .mcp-layout { grid-template-columns: 1fr; }.mcp-side-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }.mcp-security-note { grid-column: 1 / -1; } }
 @media (max-width: 640px) { .mcp-summary-grid { grid-template-columns: 1fr; }.mcp-form-grid { grid-template-columns: 1fr; }.mcp-wide { grid-column: auto; }.mcp-side-column { display: flex; }.mcp-secret-row { grid-template-columns: 1fr auto; }.mcp-secret-row > div { grid-column: 1 / -1; }.mcp-command-line { align-items: flex-start; flex-direction: column; }.mcp-form-footer { align-items: flex-start; flex-direction: column; }.mcp-server-row { align-items: flex-start; }.mcp-server-actions { flex-wrap: wrap; }.mcp-tool-top { flex-direction: column; } }
+
+/* Phase 4 — Skills Library and consolidated MCP configuration editor */
+.mcp-config-panel { display: flex; flex-direction: column; gap: 10px; padding: 15px; }
+.mcp-config-panel .panel-heading { margin-bottom: 0; align-items: flex-start; }
+.mcp-config-path { display: block; margin-top: 5px; color: var(--faint); font: 8px/1.5 'DM Mono', monospace; overflow-wrap: anywhere; }
+.mcp-config-help { margin: 0; color: var(--muted); font-size: 9px; line-height: 1.55; }
+.mcp-config-editor { display: block; width: 100%; min-height: 280px; resize: vertical; padding: 12px; color: var(--text); background: var(--panel-soft); font: 9px/1.65 'DM Mono', monospace; tab-size: 2; white-space: pre; }
+.mcp-config-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.mcp-config-toolbar > span { color: var(--faint); font: 8px/1.5 'DM Mono', monospace; overflow-wrap: anywhere; }
+.mcp-config-toolbar > div { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mcp-config-toolbar .button { padding: 7px 9px; }
+.mcp-config-security { display: flex; align-items: flex-start; gap: 7px; padding: 9px 10px; border: 1px solid #61ae8438; border-radius: 7px; color: #9edbb9; background: #61ae840c; font-size: 8px; line-height: 1.55; }
+.mcp-config-security svg { flex: 0 0 auto; margin-top: 1px; }
+.mcp-config-security span { color: var(--muted); }
+.mcp-config-security code { color: var(--text); font: 8px 'DM Mono', monospace; }
+.skills-page { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.skills-summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.skills-summary-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 13px 15px; }
+.skills-summary-card > span { color: var(--faint); font: 8px 'DM Mono', monospace; letter-spacing: .8px; }
+.skills-summary-card > strong { color: var(--text); font: 700 24px Inter, sans-serif; }
+.skills-summary-card > small { color: var(--muted); font-size: 9px; }
+.skills-summary-card .skills-path { overflow-wrap: anywhere; font: 8px/1.5 'DM Mono', monospace; }
+.skills-install-panel { padding: 15px; }
+.skills-install-panel > .panel-heading { margin-bottom: 11px; }
+.skills-install-panel h3 { margin: 4px 0 0; color: var(--text); font-size: 13px; }
+.skills-install-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+.skills-install-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-soft); }
+.skills-install-title { display: flex; align-items: center; gap: 7px; color: var(--text); font-size: 9px; }
+.skills-install-title svg { color: var(--accent); }
+.skills-install-card p { min-height: 28px; margin: 0; color: var(--faint); font-size: 8px; line-height: 1.5; }
+.skills-install-card .form-input { width: 100%; min-width: 0; font-size: 8px; }
+.skills-install-card .button { justify-content: center; width: 100%; }
+.skills-security-note { display: flex; align-items: flex-start; gap: 7px; margin-top: 10px; padding: 9px 10px; border: 1px solid #61ae8438; border-radius: 7px; color: #9edbb9; background: #61ae840c; font-size: 8px; line-height: 1.55; }
+.skills-security-note svg { flex: 0 0 auto; margin-top: 1px; }
+.skills-security-note span { color: var(--muted); }
+.skills-content-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(240px, .9fr); gap: 12px; align-items: start; }
+.skills-list-panel, .skills-detail-panel { min-width: 0; padding: 14px; }
+.skills-list-panel .panel-heading { margin-bottom: 8px; }
+.skills-list { display: flex; flex-direction: column; }
+.skills-item { padding: 12px 0; border-top: 1px solid var(--border); }
+.skills-item.selected { margin-inline: -7px; padding-inline: 7px; border-radius: 7px; background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.skills-item-main { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
+.skills-item-icon { display: grid; place-items: center; width: 29px; height: 29px; flex: 0 0 auto; border: 1px solid #a78bfa38; border-radius: 8px; color: #bcaaf2; background: #a78bfa12; }
+.skills-item-copy { flex: 1; min-width: 0; }
+.skills-item-copy strong { color: var(--text); font-size: 10px; }
+.skills-item-copy p { margin: 4px 0; color: var(--muted); font-size: 8px; line-height: 1.5; }
+.skills-item-copy small { color: var(--faint); font: 7px 'DM Mono', monospace; overflow-wrap: anywhere; }
+.skills-toggle { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; color: var(--muted); font-size: 8px; cursor: pointer; }
+.skills-toggle input { accent-color: var(--accent); }
+.skills-item-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: 9px 0 0 38px; }
+.skills-item-actions .button { padding: 6px 8px; font-size: 8px; }
+.skills-item-actions .icon-button { margin-left: auto; }
+.skills-detail-panel { display: flex; flex-direction: column; gap: 9px; }
+.skills-detail-panel h3 { margin: 0; color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
+.skills-detail-panel > p { margin: 0; color: var(--muted); font-size: 9px; line-height: 1.6; }
+.skills-meta-row { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; border-top: 1px solid var(--border); }
+.skills-meta-row > span { color: var(--faint); font: 7px 'DM Mono', monospace; letter-spacing: .5px; text-transform: uppercase; }
+.skills-meta-row code { color: var(--muted); font: 8px/1.5 'DM Mono', monospace; overflow-wrap: anywhere; }
+.skills-document { max-height: 420px; overflow: auto; margin: 6px 0 0; padding: 11px; border: 1px solid var(--border); border-radius: 7px; color: var(--muted); background: var(--panel-soft); font: 8px/1.65 'DM Mono', monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 1000px) { .skills-content-grid { grid-template-columns: 1fr; }.skills-install-grid { grid-template-columns: 1fr 1fr; }.skills-detail-panel { order: -1; } }
+@media (max-width: 640px) { .skills-summary-grid { grid-template-columns: 1fr; }.skills-install-grid { grid-template-columns: 1fr; }.skills-item-main { flex-wrap: wrap; }.skills-toggle { margin-left: 38px; }.skills-item-actions { margin-left: 0; }.mcp-config-toolbar { align-items: flex-start; flex-direction: column; }.mcp-config-toolbar > div { width: 100%; }.mcp-config-toolbar .button { flex: 1; justify-content: center; } }

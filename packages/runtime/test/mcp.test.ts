@@ -130,3 +130,60 @@ test('unexpected MCP child exit updates server status and removes stale connecti
     await assert.rejects(() => env.manager.manualToolCall(env.db, env.context, { serverId: server.id, toolName: 'exit_ping', arguments: {}, confirmed: true }), /not connected/i);
   } finally { await env.cleanup(); }
 });
+
+test('single MCP config file is generated with secure secret placeholders', async () => {
+  const env = setup();
+  try {
+    const server = await env.manager.handleRequest('mcp.server.create', {
+      name: 'Config fixture', command: process.execPath, args: [fixtureModern], envKeys: ['API_TOKEN'],
+    }, env.db, env.context) as { id: string };
+    const config = await env.manager.handleRequest('mcp.config.get', {}, env.db, env.context) as { path: string; content: string; serverCount: number };
+    assert.equal(config.serverCount, 1);
+    assert.ok(config.path.endsWith('mcp_config.json'));
+    const parsed = JSON.parse(config.content) as { mcpServers: Record<string, { env: Record<string, string> }> };
+    assert.equal(parsed.mcpServers['Config fixture']?.env.API_TOKEN, '${secret:API_TOKEN}');
+    assert.equal(JSON.stringify(parsed).includes('real-secret'), false);
+    const stored = (env.manager.listServers(env.db) as Array<{ id: string; envKeys: string[] }>).find((item) => item.id === server.id);
+    assert.deepEqual(stored?.envKeys, ['API_TOKEN']);
+  } finally { await env.cleanup(); }
+});
+
+test('MCP config editor validates and synchronizes servers while rejecting plaintext secrets', async () => {
+  const env = setup();
+  try {
+    const configContent = JSON.stringify({ mcpServers: {
+      'Editor fixture': { command: process.execPath, args: [fixtureModern], env: { API_TOKEN: '${secret:API_TOKEN}' } },
+    } }, null, 2);
+    const validation = await env.manager.handleRequest('mcp.config.validate', { content: configContent }, env.db, env.context) as { valid: boolean; added: number };
+    assert.equal(validation.valid, true);
+    assert.equal(validation.added, 1);
+    await assert.rejects(() => env.manager.handleRequest('mcp.config.validate', {
+      content: JSON.stringify({ mcpServers: { unsafe: { command: 'node', env: { API_TOKEN: 'plaintext-secret' } } } }),
+    }, env.db, env.context), /Do not put secret values/i);
+    const saved = await env.manager.handleRequest('mcp.config.save', { content: configContent }, env.db, env.context) as { saved: boolean; added: number; removed: string[] };
+    assert.equal(saved.saved, true);
+    assert.equal(saved.added, 1);
+    assert.deepEqual(saved.removed, []);
+    const servers = env.manager.listServers(env.db) as Array<{ name: string; envKeys: string[] }>;
+    assert.equal(servers[0]?.name, 'Editor fixture');
+    assert.deepEqual(servers[0]?.envKeys, ['API_TOKEN']);
+    const config = await env.manager.handleRequest('mcp.config.get', {}, env.db, env.context) as { content: string };
+    assert.match(config.content, /\$\{secret:API_TOKEN\}/);
+  } finally { await env.cleanup(); }
+});
+
+test('MCP config save asks before deleting omitted servers and then removes them', async () => {
+  const env = setup();
+  try {
+    await env.manager.handleRequest('mcp.server.create', { name: 'Will be removed', command: process.execPath, envKeys: ['TOKEN'] }, env.db, env.context);
+    const content = JSON.stringify({ mcpServers: {} });
+    const preview = await env.manager.handleRequest('mcp.config.save', { content }, env.db, env.context) as { needsConfirmation: boolean; removed: string[] };
+    assert.equal(preview.needsConfirmation, true);
+    assert.deepEqual(preview.removed, ['Will be removed']);
+    assert.equal((env.manager.listServers(env.db) as unknown[]).length, 1);
+    const result = await env.manager.handleRequest('mcp.config.save', { content, confirmRemoveMissing: true }, env.db, env.context) as { saved: boolean; removedSecrets: Array<{ key: string }> };
+    assert.equal(result.saved, true);
+    assert.equal((env.manager.listServers(env.db) as unknown[]).length, 0);
+    assert.deepEqual(result.removedSecrets.map((item) => item.key), ['TOKEN']);
+  } finally { await env.cleanup(); }
+});

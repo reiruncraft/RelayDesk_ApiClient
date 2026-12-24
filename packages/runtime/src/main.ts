@@ -3,6 +3,7 @@ import { openRuntimeDatabase, handleRuntimeRequest, writeRuntimeLog } from './co
 import { handleProviderRequest } from './provider.ts';
 import { handleAgentRequest } from './agent.ts';
 import { McpManager } from './mcp.ts';
+import { handleSkillsRequest } from './skills.ts';
 import type { RuntimeContext } from './core.ts';
 import type { DatabaseSync } from 'node:sqlite';
 
@@ -21,6 +22,7 @@ try {
   db = opened.db;
   context = opened.context;
   mcpManager = new McpManager();
+  mcpManager.ensureConfigFile(db, context);
 } catch (error) {
   process.stderr.write(`Runtime database initialization failed: ${error instanceof Error ? error.message : String(error)}\n`);
   process.exit(1);
@@ -60,6 +62,8 @@ async function dispatchLine(line: string): Promise<void> {
       );
     } else if (request.method.startsWith('mcp.')) {
       result = await mcpManager!.handleRequest(request.method, request.params, db!, context!);
+    } else if (request.method.startsWith('skills.')) {
+      result = await handleSkillsRequest(request.method, request.params, db!, context!);
     } else {
       result = handleRuntimeRequest(request.method, request.params, db!, context!);
     }

@@ -1,6 +1,6 @@
 # Local MCP Server Setup on Windows
 
-Phase 3 can connect to local MCP servers that are already available on the computer. It does not yet install MCP packages from a marketplace. Install or obtain the MCP server separately, then register its executable and arguments in RelayDesk.
+Phase 4 connects to local MCP servers that are already available on the computer and keeps their launch configuration in one editable `mcp_config.json` file. It does not install MCP packages from a marketplace. Install or obtain the MCP server separately, then register its executable and arguments in RelayDesk.
 
 ## Add a server
 
@@ -81,3 +81,13 @@ An MCP server runs as a child process with the permissions of the current Window
 4. Inspect the server commands, args, working directories, and environment variable names.
 5. Click **Import selected** only after review.
 6. Re-enter any required environment secret values in RelayDesk. Secret values are intentionally never copied into the preview/import result.
+
+## One consolidated configuration file
+
+Phase 4 adds a single editable `mcp_config.json` for all local MCP server definitions. Open **MCP servers** and use the JSON editor at the top of the page. Its path is shown in the panel. The document uses a top-level `mcpServers` object, similar to Claude Desktop.
+
+Use **Reload** to re-read the file, **Validate** to check the JSON and the server changes, and **Save & Sync** to apply it to RelayDesk's MCP manager. If the file omits a configured server, RelayDesk asks before removing that server. Changing command/args/cwd requires reconnecting the server.
+
+Do not paste real API tokens into the JSON. Use placeholders like `${secret:API_KEY}` under `env`, then enter the actual value in the selected server's Environment Secrets panel. The real value is stored in Windows Credential Manager. Tool enablement and approval requirements remain in RelayDesk's SQLite policy store rather than the Claude-shaped config file.
+
+The Claude Desktop import remains preview-first. It never transfers secret values. After importing, review the generated `mcp_config.json` and re-enter required secrets.

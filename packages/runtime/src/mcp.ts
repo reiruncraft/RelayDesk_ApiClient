@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface, type Interface } from 'node:readline';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, isAbsolute } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { basename, isAbsolute, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { RuntimeContext } from './core.ts';
 import type { AgentTool } from './provider.ts';
@@ -17,7 +17,7 @@ type Approval = { resolve: (approved: boolean) => void; timer: NodeJS.Timeout; a
 
 const MODERN_PROTOCOL = '2026-07-28';
 const LEGACY_PROTOCOL = '2025-11-25';
-const CLIENT_INFO = { name: 'RelayDesk', version: '0.4.0' };
+const CLIENT_INFO = { name: 'RelayDesk', version: '0.5.0' };
 const MAX_LINE_BYTES = 1_000_000;
 const MAX_TOOL_RESULT_CHARS = 40_000;
 const MAX_TOOLS_PER_SERVER = 250;
@@ -202,6 +202,130 @@ export class McpManager {
       .run(serverId, type.slice(0, 80), summary.slice(0, 300), nowIso());
     db.prepare(`DELETE FROM mcp_events WHERE id < (SELECT id FROM mcp_events ORDER BY id DESC LIMIT 1 OFFSET 999)`).run();
     writeRuntimeLog(context.dataDir, 'info', `mcp.${type}`, { serverId, summary: summary.slice(0, 160) });
+  }
+
+  private configFilePath(context: RuntimeContext): string {
+    return join(context.dataDir, 'mcp_config.json');
+  }
+
+  private configDocument(db: DatabaseSync): JsonRecord {
+    const rows = db.prepare(`SELECT name, command, args_json AS argsJson, cwd, env_keys_json AS envKeysJson
+      FROM mcp_servers ORDER BY name COLLATE NOCASE`).all() as Array<{ name: string; command: string; argsJson: string; cwd: string | null; envKeysJson: string }>;
+    const mcpServers: JsonRecord = {};
+    for (const row of rows) {
+      const envKeys = JSON.parse(row.envKeysJson) as string[];
+      const env: JsonRecord = {};
+      for (const key of envKeys) env[key] = `\u0024{secret:${key}}`;
+      mcpServers[row.name] = {
+        command: row.command,
+        args: JSON.parse(row.argsJson),
+        ...(row.cwd ? { cwd: row.cwd } : {}),
+        ...(envKeys.length ? { env } : {}),
+      };
+    }
+    return { mcpServers };
+  }
+
+  private writeConfigFile(db: DatabaseSync, context: RuntimeContext): { path: string; serverCount: number } {
+    mkdirSync(context.dataDir, { recursive: true });
+    const path = this.configFilePath(context);
+    const document = this.configDocument(db);
+    const content = `${JSON.stringify(document, null, 2)}\n`;
+    const temp = `${path}.tmp-${randomUUID()}`;
+    writeFileSync(temp, content, { encoding: 'utf8', flag: 'wx' });
+    // Rename is atomic on the same volume. Avoid partial JSON if the app exits while saving.
+    renameSync(temp, path);
+    return { path, serverCount: Object.keys(document.mcpServers as JsonRecord).length };
+  }
+
+  ensureConfigFile(db: DatabaseSync, context: RuntimeContext): { path: string; created: boolean } {
+    const path = this.configFilePath(context);
+    if (existsSync(path)) return { path, created: false };
+    this.writeConfigFile(db, context);
+    return { path, created: true };
+  }
+
+  private parseConfigDocument(contentValue: string): Array<{ name: string; command: string; args: string[]; cwd: string; envKeys: string[] }> {
+    if (typeof contentValue !== 'string' || Buffer.byteLength(contentValue, 'utf8') > 1_000_000) throw new Error('MCP config must be text under 1 MB.');
+    let parsed: unknown;
+    try { parsed = JSON.parse(contentValue); } catch { throw new Error('MCP configuration is not valid JSON.'); }
+    if (!isRecord(parsed) || !isRecord(parsed.mcpServers)) throw new Error('MCP config must contain a top-level mcpServers object.');
+    if (Object.keys(parsed.mcpServers).length > MAX_SERVER_COUNT) throw new Error(`MCP config supports at most ${MAX_SERVER_COUNT} servers.`);
+    const result: Array<{ name: string; command: string; args: string[]; cwd: string; envKeys: string[] }> = [];
+    const seen = new Set<string>();
+    for (const [rawName, rawConfig] of Object.entries(parsed.mcpServers)) {
+      const name = rawName.trim();
+      if (!name || name.length > 80 || /[\r\n\0]/.test(name)) throw new Error('MCP server names must contain 1–80 printable characters.');
+      const normalized = name.toLocaleLowerCase();
+      if (seen.has(normalized)) throw new Error(`Duplicate MCP server name: ${name}`);
+      seen.add(normalized);
+      if (!isRecord(rawConfig)) throw new Error(`Configuration for ${name} must be an object.`);
+      const command = asString(rawConfig.command, 500);
+      if (!command) throw new Error(`Configuration for ${name} needs a command.`);
+      const args = rawConfig.args === undefined ? [] : rawConfig.args;
+      if (!Array.isArray(args) || args.length > 100 || args.some((item) => typeof item !== 'string' || item.length > 4000)) throw new Error(`Arguments for ${name} must be an array of up to 100 strings.`);
+      const cwd = rawConfig.cwd === undefined ? '' : asString(rawConfig.cwd, 2000);
+      if (cwd && (!isAbsolute(cwd) || !existsSync(cwd) || !statSync(cwd).isDirectory())) throw new Error(`Working directory for ${name} must be an existing absolute folder.`);
+      const env = rawConfig.env === undefined ? {} : rawConfig.env;
+      if (!isRecord(env)) throw new Error(`Environment for ${name} must be an object.`);
+      const envKeys: string[] = [];
+      for (const [key, value] of Object.entries(env)) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(key)) throw new Error(`Invalid environment variable name in ${name}: ${key}`);
+        if (typeof value !== 'string') throw new Error(`Environment placeholder for ${name}.${key} must be a string.`);
+        if (value !== '' && value !== `\u0024{secret:${key}}`) {
+          throw new Error(`Do not put secret values in mcp_config.json. Use "\u0024{secret:${key}}" and save the value in the server's Credential Manager section.`);
+        }
+        envKeys.push(key);
+      }
+      if (envKeys.length > 40) throw new Error(`Server ${name} defines more than 40 environment variables.`);
+      result.push({ name, command, args: args as string[], cwd, envKeys });
+    }
+    return result;
+  }
+
+  private configStats(db: DatabaseSync, entries: Array<{ name: string }>): { added: number; updated: number; removed: string[] } {
+    const existing = db.prepare('SELECT name FROM mcp_servers').all() as Array<{ name: string }>;
+    const incoming = new Set(entries.map((item) => item.name.toLocaleLowerCase()));
+    const existingNames = new Set(existing.map((item) => item.name.toLocaleLowerCase()));
+    return {
+      added: entries.filter((item) => !existingNames.has(item.name.toLocaleLowerCase())).length,
+      updated: entries.filter((item) => existingNames.has(item.name.toLocaleLowerCase())).length,
+      removed: existing.filter((item) => !incoming.has(item.name.toLocaleLowerCase())).map((item) => item.name),
+    };
+  }
+
+  async saveConfigFile(db: DatabaseSync, context: RuntimeContext, input: JsonRecord): Promise<unknown> {
+    const content = typeof input.content === 'string' ? input.content : '';
+    const entries = this.parseConfigDocument(content);
+    const stats = this.configStats(db, entries);
+    if (stats.removed.length && input.confirmRemoveMissing !== true) {
+      return { needsConfirmation: true, ...stats, path: this.configFilePath(context) };
+    }
+    const oldByName = new Map((db.prepare('SELECT id, name, env_keys_json AS envKeysJson FROM mcp_servers').all() as Array<{ id: string; name: string; envKeysJson: string }>).map((row) => [row.name.toLocaleLowerCase(), row]));
+    const newNames = new Set(entries.map((entry) => entry.name.toLocaleLowerCase()));
+    const removedSecrets: Array<{ serverId: string; key: string }> = [];
+    let added = 0; let updated = 0;
+    for (const entry of entries) {
+      const old = oldByName.get(entry.name.toLocaleLowerCase());
+      if (old) {
+        const oldKeys = JSON.parse(old.envKeysJson) as string[];
+        for (const key of oldKeys) if (!entry.envKeys.includes(key)) removedSecrets.push({ serverId: old.id, key });
+        await this.updateServer(db, context, { serverId: old.id, name: entry.name, command: entry.command, args: entry.args, cwd: entry.cwd, envKeys: entry.envKeys });
+        updated += 1;
+      } else {
+        this.createServer(db, context, { name: entry.name, command: entry.command, args: entry.args, cwd: entry.cwd, envKeys: entry.envKeys });
+        added += 1;
+      }
+    }
+    for (const [key, old] of oldByName) {
+      if (newNames.has(key)) continue;
+      const envKeys = JSON.parse(old.envKeysJson) as string[];
+      for (const envKey of envKeys) removedSecrets.push({ serverId: old.id, key: envKey });
+      await this.deleteServer(db, context, old.id);
+    }
+    const written = this.writeConfigFile(db, context);
+    this.event(db, context, null, 'config.saved', `Saved MCP config with ${added} added, ${updated} updated, and ${stats.removed.length} removed server(s).`);
+    return { saved: true, added, updated, removed: stats.removed, removedSecrets, ...written };
   }
 
   private getConfig(db: DatabaseSync, serverId: string): ServerConfig {
@@ -593,9 +717,9 @@ export class McpManager {
         const limit = Number.isFinite(requested) ? Math.min(200, Math.max(1, Math.trunc(requested))) : 50;
         return db.prepare(`SELECT id, server_id AS serverId, event_type AS type, summary, created_at AS createdAt FROM mcp_events ORDER BY id DESC LIMIT ?`).all(limit);
       }
-      case 'mcp.server.create': return this.createServer(db, context, input);
-      case 'mcp.server.update': return this.updateServer(db, context, input);
-      case 'mcp.server.delete': return this.deleteServer(db, context, asString(input.serverId, 100));
+      case 'mcp.server.create': { const result = this.createServer(db, context, input); this.writeConfigFile(db, context); return result; }
+      case 'mcp.server.update': { const result = await this.updateServer(db, context, input); this.writeConfigFile(db, context); return result; }
+      case 'mcp.server.delete': { const result = await this.deleteServer(db, context, asString(input.serverId, 100)); this.writeConfigFile(db, context); return result; }
       case 'mcp.server.connect': return this.connect(db, context, asString(input.serverId, 100), isRecord(input.envValues) ? input.envValues : {});
       case 'mcp.server.disconnect': return this.disconnect(asString(input.serverId, 100), db, context);
       case 'mcp.server.enable': return this.setEnabled(db, context, asString(input.serverId, 100), input.enabled === true);
@@ -605,7 +729,10 @@ export class McpManager {
       case 'mcp.tool.call': return this.manualToolCall(db, context, input);
       case 'mcp.approval.resolve': return this.resolveApproval(asString(input.approvalId, 100), input.approved === true);
       case 'mcp.claude.preview': return this.previewClaudeConfig(asString(input.path, 2000));
-      case 'mcp.claude.apply': return this.applyClaudeConfig(db, context, input);
+      case 'mcp.claude.apply': { const result = await this.applyClaudeConfig(db, context, input); this.writeConfigFile(db, context); return result; }
+      case 'mcp.config.get': { const state = this.ensureConfigFile(db, context); const content = readFileSync(state.path, 'utf8'); let serverCount = 0; try { const parsed = JSON.parse(content) as JsonRecord; if (isRecord(parsed.mcpServers)) serverCount = Object.keys(parsed.mcpServers).length; } catch { /* Return malformed source so the user can repair it in the editor. */ } return { ...state, content, serverCount }; }
+      case 'mcp.config.validate': { const entries = this.parseConfigDocument(asString(input.content, 1_000_000)); return { valid: true, ...this.configStats(db, entries), serverCount: entries.length }; }
+      case 'mcp.config.save': return this.saveConfigFile(db, context, input);
       default: throw new Error(`Unknown MCP method: ${method}`);
     }
   }

@@ -165,6 +165,24 @@ export function openRuntimeDatabase(dataDir: string): { db: DatabaseSync; contex
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_mcp_events_created ON mcp_events(id DESC);
+    CREATE TABLE IF NOT EXISTS skills (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      description TEXT NOT NULL,
+      compatibility TEXT NOT NULL DEFAULT '',
+      license TEXT NOT NULL DEFAULT '',
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      allowed_tools TEXT NOT NULL DEFAULT '',
+      path TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      source_ref TEXT NOT NULL,
+      checksum TEXT NOT NULL,
+      version TEXT NOT NULL DEFAULT 'unversioned',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      installed_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_skills_enabled_name ON skills(enabled, name COLLATE NOCASE);
   `);
 
   const conversationColumns = db.prepare('PRAGMA table_info(conversations)').all() as Array<{ name: string }>;
@@ -176,6 +194,7 @@ export function openRuntimeDatabase(dataDir: string): { db: DatabaseSync; contex
   migration.run(2, nowIso());
   migration.run(3, nowIso());
   migration.run(4, nowIso());
+  migration.run(5, nowIso());
 
   const insertDefault = db.prepare('INSERT OR IGNORE INTO settings(key, value_json, updated_at) VALUES (?, ?, ?)');
   for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
@@ -186,7 +205,7 @@ export function openRuntimeDatabase(dataDir: string): { db: DatabaseSync; contex
     dataDir,
     dbPath,
     startedAt: Date.now(),
-    appVersion: '0.4.0',
+    appVersion: '0.5.0',
   };
   writeRuntimeLog(dataDir, 'info', 'runtime.database.opened', { database: dbPath });
   return { db, context };

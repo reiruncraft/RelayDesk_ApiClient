@@ -1,1 +1,1 @@
-Compiled Node runtime resources for RelayDesk 0.4.0. Run npm run prepare:runtime to regenerate these files from packages/runtime/src. The MCP manager is included as mcp.js.
+Compiled Node runtime resources for RelayDesk 0.5.0. Run `npm run prepare:runtime` to regenerate these files from `packages/runtime/src`. The runtime bundle includes the provider, agent, MCP, and Skills Library modules. The Windows release build script prepares this bundle before invoking Tauri.

@@ -42,6 +42,8 @@ type McpToolItem = { id: string; serverId: string; serverName: string; functionN
 type McpEventItem = { id: number; serverId: string | null; type: string; summary: string; createdAt: string };
 type McpPreview = { path: string; fileName: string; totalEntries: number; importableCount: number; secretsExcluded: boolean; servers: Array<{ name: string; command: string; args: string[]; cwd: string; envKeys: string[]; needsSecretSetup: boolean }> };
 type McpApprovalPrompt = { approvalId: string; serverId: string; serverName: string; toolName: string; arguments: Record<string, unknown> };
+type McpConfigFile = { path: string; created: boolean; content: string; serverCount: number };
+type SkillItem = { id: string; name: string; description: string; compatibility: string; license: string; metadata: Record<string, string>; allowedTools: string; path: string; sourceType: 'folder' | 'zip' | 'git'; sourceRef: string; checksum: string; version: string; enabled: boolean; installedAt: string; updatedAt: string };
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark', accentColor: '#a78bfa', reduceMotion: false,
@@ -181,7 +183,7 @@ export default function App() {
       case 'mcp':
         return <McpPage onToast={setToast} />;
       case 'skills':
-        return <ComingSoonPage icon={Sparkles} title="Skills library" eyebrow="PHASE 4" description="Install reusable workflows from folders, ZIP files, and Git repositories. Skills are loaded only when relevant to the task." features={['SKILL.md metadata discovery', 'Enable, disable, update, and inspect', 'Dependency and permission checks']} />;
+        return <SkillsPage onToast={setToast} />;
       case 'extensions':
         return <ComingSoonPage icon={Package} title="Extension hub" eyebrow="PHASE 5" description="A plugin package can bundle skills, MCP configuration, scripts, assets, and optional UI contributions under one inspectable manifest." features={['Local folder, ZIP, and Git sources', 'Dependency and compatibility checks', 'Permission review and rollback']} />;
       default:
@@ -246,13 +248,13 @@ export default function App() {
             <div className={`runtime-pill ${runtimeState}`}><span className="status-dot" />{runtimeState === 'ready' ? 'Runtime ready' : runtimeState === 'checking' ? 'Connecting' : 'Runtime offline'}</div>
             <button className="icon-button" onClick={() => void refreshRuntime()} disabled={busy} aria-label="Refresh status" title="Refresh status"><RefreshCw size={16} className={busy ? 'spin' : ''} /></button>
             <div className="topbar-divider" />
-            <button className="help-button" onClick={() => setToast('RelayDesk v0.4.0 · See docs/PHASE-3-REPORT.md')}><CircleHelp size={16} /><span>Help</span></button>
+            <button className="help-button" onClick={() => setToast('RelayDesk v0.5.0 · See docs/PHASE-4-REPORT.md')}><CircleHelp size={16} /><span>Help</span></button>
           </div>
         </header>
 
         <div className="page-wrap">
           <div className="page-content">{pageContent}</div>
-          <footer className="app-footer"><span>RELAYDESK <b>·</b> v0.4.0 MCP RUNTIME</span><span><LockKeyhole size={12} /> LOCAL-FIRST BY DEFAULT</span></footer>
+          <footer className="app-footer"><span>RELAYDESK <b>·</b> v0.5.0 SKILLS + MCP</span><span><LockKeyhole size={12} /> LOCAL-FIRST BY DEFAULT</span></footer>
         </div>
       </main>
 
@@ -289,7 +291,7 @@ function OverviewPage({ health, systemInfo, events, lastChecked, onRefresh, busy
 
       <div className="dashboard-grid">
         <section className="panel roadmap-panel">
-          <div className="panel-heading"><div><div className="section-kicker">BUILD PLAN</div><h3>What comes next</h3></div><span className="mini-chip">PHASE 3 / 8</span></div>
+          <div className="panel-heading"><div><div className="section-kicker">BUILD PLAN</div><h3>What comes next</h3></div><span className="mini-chip">PHASE 4 / 8</span></div>
           <div className="roadmap-list">
             <RoadmapRow icon={Monitor} title="Desktop foundation" detail="App shell, local runtime, SQLite, settings, logs" status="complete" />
             <RoadmapRow icon={MessageSquareText} title="AI chat core" detail="RelayRouter, model discovery, streaming conversations" status="complete" />
@@ -600,6 +602,10 @@ function McpPage({ onToast }: { onToast: (message: string) => void }) {
   const [secretInputs, setSecretInputs] = useState<Record<string, string>>({});
   const [secretStatus, setSecretStatus] = useState<Record<string, boolean>>({});
   const [configPath, setConfigPath] = useState('');
+  const [mcpConfigPath, setMcpConfigPath] = useState('');
+  const [mcpConfigContent, setMcpConfigContent] = useState('{\n  \"mcpServers\": {}\n}');
+  const [mcpConfigDirty, setMcpConfigDirty] = useState(false);
+  const [mcpConfigFeedback, setMcpConfigFeedback] = useState('');
   const [preview, setPreview] = useState<McpPreview | null>(null);
   const [toolArgs, setToolArgs] = useState<Record<string, string>>({});
   const [toolResults, setToolResults] = useState<Record<string, string>>({});
@@ -611,20 +617,22 @@ function McpPage({ onToast }: { onToast: (message: string) => void }) {
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [nextServers, nextTools, nextEvents] = await Promise.all([
+      const [nextServers, nextTools, nextEvents, nextConfig] = await Promise.all([
         runtimeRequest<McpServerItem[]>('mcp.servers.list'),
         runtimeRequest<McpToolItem[]>('mcp.tools.list'),
         runtimeRequest<McpEventItem[]>('mcp.events.list', { limit: 40 }),
+        runtimeRequest<McpConfigFile>('mcp.config.get'),
       ]);
       setServers(nextServers);
       setTools(nextTools);
       setEvents(nextEvents);
+      if (!mcpConfigDirty) { setMcpConfigPath(nextConfig.path); setMcpConfigContent(nextConfig.content); }
       if (selectedServerId && !nextServers.some((server) => server.id === selectedServerId)) setSelectedServerId('');
       if (!selectedServerId && nextServers.length) setSelectedServerId(nextServers[0]!.id);
       setError('');
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setLoading(false); }
-  }, [selectedServerId]);
+  }, [selectedServerId, mcpConfigDirty]);
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
@@ -746,13 +754,60 @@ function McpPage({ onToast }: { onToast: (message: string) => void }) {
     finally { setBusyId(''); }
   };
 
+  const loadMcpConfig = async () => {
+    setBusyId('config-load'); setError('');
+    try {
+      const file = await runtimeRequest<McpConfigFile>('mcp.config.get');
+      setMcpConfigPath(file.path); setMcpConfigContent(file.content); setMcpConfigDirty(false); setMcpConfigFeedback(`Loaded ${file.serverCount} server(s) from disk.`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+
+  const validateMcpConfig = async () => {
+    setBusyId('config-validate'); setError('');
+    try {
+      const result = await runtimeRequest<{ valid: boolean; serverCount: number; added: number; updated: number; removed: string[] }>('mcp.config.validate', { content: mcpConfigContent });
+      setMcpConfigFeedback(`Valid JSON · ${result.serverCount} server(s) · ${result.added} new · ${result.updated} update · ${result.removed.length} removal(s).`);
+      onToast('MCP configuration is valid.');
+    } catch (reason) { setMcpConfigFeedback('Validation failed.'); setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+
+  const saveMcpConfig = async () => {
+    setBusyId('config-save'); setError('');
+    try {
+      const result = await runtimeRequest<{ saved?: boolean; needsConfirmation?: boolean; added?: number; updated?: number; removed?: string[]; removedSecrets?: Array<{ serverId: string; key: string }>; path?: string }>('mcp.config.save', { content: mcpConfigContent });
+      let finalResult = result;
+      if (result.needsConfirmation) {
+        const names = result.removed?.join(', ') || 'existing servers';
+        if (!window.confirm(`The config omits ${result.removed?.length ?? 0} existing server(s): ${names}. Saving will remove them from RelayDesk and disconnect them. Continue?`)) return;
+        finalResult = await runtimeRequest<typeof result>('mcp.config.save', { content: mcpConfigContent, confirmRemoveMissing: true });
+      }
+      for (const item of finalResult.removedSecrets ?? []) {
+        await invoke('mcp_secret_delete', { serverId: item.serverId, key: item.key }).catch(() => undefined);
+      }
+      setMcpConfigDirty(false);
+      setMcpConfigFeedback(`Saved · ${finalResult.added ?? 0} added · ${finalResult.updated ?? 0} updated · ${finalResult.removed?.length ?? 0} removed.`);
+      await refresh();
+      onToast('MCP config saved and synchronized with the server manager. Reconnect servers whose command or arguments changed.');
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+
   return <div className="mcp-page">
-    <div className="eyebrow">PHASE 3 · LOCAL TOOL CONNECTIVITY <span className="eyebrow-line" /></div>
+    <div className="eyebrow">PHASE 4 · LOCAL TOOL CONNECTIVITY <span className="eyebrow-line" /></div>
     <div className="chat-heading"><div><h1>MCP servers</h1><p className="page-lede">Connect local tool providers, inspect capabilities, and decide which tools your Agent may use.</p></div><button className="button button-quiet" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh</button></div>
     <section className="mcp-summary-grid"><div className="panel mcp-summary-card"><span>CONFIGURED SERVERS</span><strong>{servers.length}</strong><small>Local stdio processes</small></div><div className="panel mcp-summary-card"><span>CONNECTED</span><strong>{servers.filter((server) => server.status === 'connected').length}</strong><small>Ready for tool discovery</small></div><div className="panel mcp-summary-card"><span>AVAILABLE TO AGENT</span><strong>{tools.filter((tool) => tool.enabled && servers.some((server) => server.id === tool.serverId && server.enabled && server.status === 'connected')).length}</strong><small>Connected tools enabled for Agent</small></div></section>
     {error && <div className="chat-error"><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error"><X size={14} /></button></div>}
     <div className="mcp-layout">
       <div className="mcp-main-column">
+        <section className="panel mcp-config-panel">
+          <div className="panel-heading"><div><div className="section-kicker">SINGLE SOURCE OF MCP SERVER CONFIG</div><h3>mcp_config.json</h3><small className="mcp-config-path">{mcpConfigPath || 'Loading configuration path…'}</small></div><span className="mini-chip">JSON</span></div>
+          <p className="mcp-config-help">Edit all local MCP server commands, arguments, working directories, and environment key references in one file, similar to Claude Desktop's config.</p>
+          <textarea className="form-input mcp-config-editor" value={mcpConfigContent} spellCheck={false} onChange={(event) => { setMcpConfigContent(event.target.value); setMcpConfigDirty(true); }} />
+          <div className="mcp-config-toolbar"><span>{mcpConfigDirty ? 'Unsaved changes' : 'In sync with disk'}{mcpConfigFeedback ? ` · ${mcpConfigFeedback}` : ''}</span><div><button className="button button-quiet" onClick={() => void loadMcpConfig()} disabled={busyId.startsWith('config-')}><RefreshCw size={13} /> Reload</button><button className="button button-quiet" onClick={() => void validateMcpConfig()} disabled={busyId.startsWith('config-')}>Validate</button><button className="button button-primary" onClick={() => void saveMcpConfig()} disabled={!mcpConfigDirty || busyId.startsWith('config-')}><Check size={13} /> Save & Sync</button></div></div>
+          <div className="mcp-config-security"><ShieldCheck size={14} /><span>Never paste secret values into this file. Use <code>${'{'}secret:API_KEY{'}'}</code>; enter the real value in the server's Credential Manager section. Claude config imports are converted to secure references.</span></div>
+        </section>
         <section className="panel mcp-form-panel">
           <div className="panel-heading"><div><div className="section-kicker">ADD A LOCAL SERVER</div><h3>New MCP connection</h3></div><span className="mini-chip">STDIO</span></div>
           <div className="mcp-form-grid">
@@ -812,6 +867,118 @@ function AgentRunsPage({ onOpenChat }: { onOpenChat: () => void }) {
 }
 
 type ProviderTestResult = { ok: boolean; modelCount: number; sampleModels: string[] };
+
+function SkillsPage({ onToast }: { onToast: (message: string) => void }) {
+  const [skills, setSkills] = useState<SkillItem[]>([]);
+  const [skillsDirectory, setSkillsDirectory] = useState('');
+  const [folderPath, setFolderPath] = useState('');
+  const [zipPath, setZipPath] = useState('');
+  const [gitUrl, setGitUrl] = useState('');
+  const [selectedSkill, setSelectedSkill] = useState('');
+  const [skillDocument, setSkillDocument] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState('');
+  const [error, setError] = useState('');
+
+  const selected = skills.find((skill) => skill.name === selectedSkill) ?? null;
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      const result = await runtimeRequest<{ skills: SkillItem[]; skillsDirectory: string }>('skills.list');
+      setSkills(result.skills); setSkillsDirectory(result.skillsDirectory);
+      if (selectedSkill && !result.skills.some((skill) => skill.name === selectedSkill)) { setSelectedSkill(''); setSkillDocument(''); }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setLoading(false); }
+  }, [selectedSkill]);
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const install = async (method: 'folder' | 'zip' | 'git') => {
+    const id = `install-${method}`; setBusyId(id); setError('');
+    try {
+      const input = method === 'folder' ? { path: folderPath.trim() } : method === 'zip' ? { path: zipPath.trim() } : { url: gitUrl.trim() };
+      const result = await runtimeRequest<{ name: string; description: string }>(`skills.install.${method}`, input);
+      if (method === 'folder') setFolderPath('');
+      if (method === 'zip') setZipPath('');
+      if (method === 'git') setGitUrl('');
+      setSelectedSkill(result.name); setSkillDocument(''); await refresh();
+      onToast(`Installed skill: ${result.name}`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+
+  const toggleSkill = async (skill: SkillItem) => {
+    setBusyId(`toggle-${skill.name}`); setError('');
+    try {
+      await runtimeRequest('skills.enable', { name: skill.name, enabled: !skill.enabled });
+      await refresh(); onToast(`${skill.name} ${skill.enabled ? 'disabled' : 'enabled'} for Agent discovery.`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+
+  const inspectSkill = async (skill: SkillItem) => {
+    setBusyId(`inspect-${skill.name}`); setError('');
+    try {
+      const result = await runtimeRequest<{ content: string }>('skills.readme', { name: skill.name });
+      setSelectedSkill(skill.name); setSkillDocument(result.content);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+
+  const updateSkill = async (skill: SkillItem) => {
+    setBusyId(`update-${skill.name}`); setError('');
+    try {
+      await runtimeRequest('skills.update', { name: skill.name });
+      await refresh(); onToast(`Updated ${skill.name} from its original source.`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+
+  const refreshSkill = async (skill: SkillItem) => {
+    setBusyId(`refresh-${skill.name}`); setError('');
+    try { await runtimeRequest('skills.refresh', { name: skill.name }); await refresh(); onToast(`Refreshed metadata for ${skill.name}.`); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+
+  const removeSkill = async (skill: SkillItem) => {
+    if (!window.confirm(`Remove skill "${skill.name}" and its installed files? The original source will not be deleted.`)) return;
+    setBusyId(`remove-${skill.name}`); setError('');
+    try { await runtimeRequest('skills.remove', { name: skill.name }); setSkillDocument(''); setSelectedSkill(''); await refresh(); onToast(`Removed skill ${skill.name}.`); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+
+  return <div className="skills-page">
+    <div className="eyebrow">PHASE 4 · REUSABLE AGENT WORKFLOWS <span className="eyebrow-line" /></div>
+    <div className="chat-heading"><div><h1>Skills library</h1><p className="page-lede">Install reusable workflows, inspect their instructions, and decide which skills your Agent may discover.</p></div><button className="button button-quiet" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh</button></div>
+    {error && <div className="chat-error"><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error"><X size={14} /></button></div>}
+    <section className="skills-summary-grid">
+      <div className="panel skills-summary-card"><span>INSTALLED</span><strong>{skills.length}</strong><small>Local skill packages</small></div>
+      <div className="panel skills-summary-card"><span>ENABLED</span><strong>{skills.filter((skill) => skill.enabled).length}</strong><small>Metadata visible to Agent</small></div>
+      <div className="panel skills-summary-card"><span>SKILL STORAGE</span><small className="skills-path">{skillsDirectory || 'Loading…'}</small></div>
+    </section>
+    <section className="panel skills-install-panel">
+      <div className="panel-heading"><div><div className="section-kicker">INSTALL A SKILL</div><h3>Import from a source</h3></div><span className="mini-chip">AGENT SKILLS · SKILL.md</span></div>
+      <div className="skills-install-grid">
+        <div className="skills-install-card"><div className="skills-install-title"><FolderKanban size={16} /><strong>Local folder</strong></div><p>Select a folder containing a SKILL.md file.</p><input className="form-input" value={folderPath} onChange={(event) => setFolderPath(event.target.value)} placeholder="D:\\Skills\\my-skill" /><button className="button button-primary" onClick={() => void install('folder')} disabled={!folderPath.trim() || busyId === 'install-folder'}>{busyId === 'install-folder' ? 'Installing…' : 'Install folder'}</button></div>
+        <div className="skills-install-card"><div className="skills-install-title"><FileCode2 size={16} /><strong>ZIP package</strong></div><p>Import a ZIP with SKILL.md at its root or one folder below.</p><input className="form-input" value={zipPath} onChange={(event) => setZipPath(event.target.value)} placeholder="D:\\Downloads\\skill.zip" /><button className="button button-primary" onClick={() => void install('zip')} disabled={!zipPath.trim() || busyId === 'install-zip'}>{busyId === 'install-zip' ? 'Installing…' : 'Install ZIP'}</button></div>
+        <div className="skills-install-card"><div className="skills-install-title"><Workflow size={16} /><strong>Git repository</strong></div><p>Clone a trusted HTTPS or SSH repository's default branch.</p><input className="form-input" value={gitUrl} onChange={(event) => setGitUrl(event.target.value)} placeholder="https://github.com/user/skill-repo.git" /><button className="button button-primary" onClick={() => void install('git')} disabled={!gitUrl.trim() || busyId === 'install-git'}>{busyId === 'install-git' ? 'Cloning…' : 'Install from Git'}</button></div>
+      </div>
+      <div className="skills-security-note"><ShieldCheck size={14} /><span>Skill files are treated as untrusted instructions. Scripts are stored as package files but are never executed automatically. Review a skill before enabling it.</span></div>
+    </section>
+    <div className="skills-content-grid">
+      <section className="panel skills-list-panel"><div className="panel-heading"><div><div className="section-kicker">LOCAL LIBRARY</div><h3>Installed skills</h3></div><span className="activity-count">{skills.length} SKILLS</span></div>
+        {loading ? <div className="chat-empty"><RefreshCw size={18} className="spin" />Loading skills…</div> : skills.length === 0 ? <div className="empty-activity"><Sparkles size={20} /><strong>No skills installed</strong><span>Import a folder, ZIP, or Git repository to add your first workflow.</span></div> : <div className="skills-list">{skills.map((skill) => <article className={`skills-item ${selectedSkill === skill.name ? 'selected' : ''}`} key={skill.id}>
+          <div className="skills-item-main"><div className="skills-item-icon"><Sparkles size={16} /></div><div className="skills-item-copy"><strong>{skill.name}</strong><p>{skill.description}</p><small>{skill.sourceType.toUpperCase()} · v{skill.version} · {skill.checksum.slice(0, 10)}</small></div><label className="skills-toggle"><input type="checkbox" checked={skill.enabled} onChange={() => void toggleSkill(skill)} disabled={busyId === `toggle-${skill.name}`} /> <span>{skill.enabled ? 'Enabled' : 'Disabled'}</span></label></div>
+          <div className="skills-item-actions"><button className="button button-quiet" onClick={() => void inspectSkill(skill)} disabled={busyId === `inspect-${skill.name}`}>View SKILL.md</button><button className="button button-quiet" onClick={() => void refreshSkill(skill)} disabled={busyId === `refresh-${skill.name}`}>Refresh metadata</button><button className="button button-quiet" onClick={() => void updateSkill(skill)} disabled={busyId === `update-${skill.name}`}>Update source</button><button className="icon-button small danger-icon" onClick={() => void removeSkill(skill)} title="Remove skill" disabled={busyId === `remove-${skill.name}`}><Trash2 size={13} /></button></div>
+        </article>)}</div>}
+      </section>
+      <aside className="panel skills-detail-panel"><div className="section-kicker">SKILL INSPECTOR</div><h3>{selected?.name ?? 'Select a skill'}</h3>{selected ? <><p>{selected.description}</p><div className="skills-meta-row"><span>Compatibility</span><code>{selected.compatibility || 'Not declared'}</code></div><div className="skills-meta-row"><span>License</span><code>{selected.license || 'Not declared'}</code></div><div className="skills-meta-row"><span>Allowed tools</span><code>{selected.allowedTools || 'Not declared'}</code></div><div className="skills-meta-row"><span>Source</span><code>{selected.sourceRef}</code></div><div className="skills-meta-row"><span>Install path</span><code>{selected.path}</code></div></> : <p>Inspect a skill to view its metadata and full SKILL.md content.</p>}
+        {skillDocument && <pre className="skills-document">{skillDocument}</pre>}
+      </aside>
+    </div>
+  </div>;
+}
 
 function SettingsPage({ settings, systemInfo, apiConfigured, onSave, onRefresh, onSaveApiKey, onDeleteApiKey, busy }: {
   settings: AppSettings;
@@ -876,6 +1043,6 @@ function SettingsPage({ settings, systemInfo, apiConfigured, onSave, onRefresh, 
       <section className="panel settings-panel"><div className="settings-panel-title"><div className="settings-panel-icon"><Database size={17} /></div><div><h3>Local data</h3><span>Application data is stored on this device.</span></div></div>
         <div className="path-row"><span>Data directory</span><code>{systemInfo?.dataDirectory ?? 'Waiting for runtime…'}</code></div><div className="path-row"><span>SQLite database</span><code>{systemInfo?.databasePath ?? 'Waiting for runtime…'}</code></div><div className="path-row"><span>Runtime</span><code>{systemInfo ? `${systemInfo.nodeVersion} · ${systemInfo.platform}/${systemInfo.architecture}` : 'Not connected'}</code></div>
       </section>
-    </div><div className="settings-side"><section className="panel diagnostics-card"><div className="section-kicker">DIAGNOSTICS</div><h3>Runtime health</h3><p>Check that the desktop shell can communicate with the local Node runtime and database.</p><button className="button button-primary full-width" onClick={onRefresh} disabled={busy}><RefreshCw size={14} className={busy ? 'spin' : ''} /> Run health check</button><div className="diagnostics-foot"><ShieldCheck size={14} /> Provider secrets are held by the OS credential store.</div></section><section className="panel version-card"><div className="section-kicker">APPLICATION</div><div className="version-line"><span>RelayDesk</span><strong>v0.4.0</strong></div><div className="version-line"><span>Milestone</span><strong>3 / 8</strong></div><div className="version-line"><span>Storage</span><strong>SQLite</strong></div><div className="version-line"><span>Desktop shell</span><strong>Tauri 2</strong></div></section></div></div>
+    </div><div className="settings-side"><section className="panel diagnostics-card"><div className="section-kicker">DIAGNOSTICS</div><h3>Runtime health</h3><p>Check that the desktop shell can communicate with the local Node runtime and database.</p><button className="button button-primary full-width" onClick={onRefresh} disabled={busy}><RefreshCw size={14} className={busy ? 'spin' : ''} /> Run health check</button><div className="diagnostics-foot"><ShieldCheck size={14} /> Provider secrets are held by the OS credential store.</div></section><section className="panel version-card"><div className="section-kicker">APPLICATION</div><div className="version-line"><span>RelayDesk</span><strong>v0.5.0</strong></div><div className="version-line"><span>Milestone</span><strong>4 / 8</strong></div><div className="version-line"><span>Storage</span><strong>SQLite</strong></div><div className="version-line"><span>Desktop shell</span><strong>Tauri 2</strong></div></section></div></div>
   </div>;
 }
