@@ -1,1 +1,3 @@
-Compiled Node runtime resources for RelayDesk 0.5.0. Run `npm run prepare:runtime` to regenerate these files from `packages/runtime/src`. The runtime bundle includes the provider, agent, MCP, and Skills Library modules. The Windows release build script prepares this bundle before invoking Tauri.
+Compiled Node.js runtime resources for RelayDesk 0.6.0.
+
+Run `npm run prepare:runtime` to regenerate these files from `packages/runtime/src`. The bundle includes provider, agent, MCP, Skills Library, and Plugin System modules. The Windows release build script prepares this bundle before invoking Tauri.

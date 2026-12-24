@@ -183,6 +183,33 @@ export function openRuntimeDatabase(dataDir: string): { db: DatabaseSync; contex
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_skills_enabled_name ON skills(enabled, name COLLATE NOCASE);
+    CREATE TABLE IF NOT EXISTS plugins (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      version TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      source_type TEXT NOT NULL,
+      source_ref TEXT NOT NULL,
+      path TEXT NOT NULL,
+      manifest_json TEXT NOT NULL,
+      checksum TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 0,
+      granted_permissions_json TEXT NOT NULL DEFAULT '[]',
+      installed_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_plugins_name ON plugins(name COLLATE NOCASE);
+    CREATE TABLE IF NOT EXISTS plugin_versions (
+      id TEXT PRIMARY KEY,
+      plugin_id TEXT NOT NULL,
+      version TEXT NOT NULL,
+      path TEXT NOT NULL,
+      manifest_json TEXT NOT NULL,
+      source_ref TEXT NOT NULL,
+      checksum TEXT NOT NULL DEFAULT '',
+      installed_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_plugin_versions_history ON plugin_versions(plugin_id, installed_at DESC);
   `);
 
   const conversationColumns = db.prepare('PRAGMA table_info(conversations)').all() as Array<{ name: string }>;
@@ -195,6 +222,7 @@ export function openRuntimeDatabase(dataDir: string): { db: DatabaseSync; contex
   migration.run(3, nowIso());
   migration.run(4, nowIso());
   migration.run(5, nowIso());
+  migration.run(6, nowIso());
 
   const insertDefault = db.prepare('INSERT OR IGNORE INTO settings(key, value_json, updated_at) VALUES (?, ?, ?)');
   for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
@@ -205,7 +233,7 @@ export function openRuntimeDatabase(dataDir: string): { db: DatabaseSync; contex
     dataDir,
     dbPath,
     startedAt: Date.now(),
-    appVersion: '0.5.0',
+    appVersion: '0.6.0',
   };
   writeRuntimeLog(dataDir, 'info', 'runtime.database.opened', { database: dbPath });
   return { db, context };

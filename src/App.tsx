@@ -44,6 +44,11 @@ type McpPreview = { path: string; fileName: string; totalEntries: number; import
 type McpApprovalPrompt = { approvalId: string; serverId: string; serverName: string; toolName: string; arguments: Record<string, unknown> };
 type McpConfigFile = { path: string; created: boolean; content: string; serverCount: number };
 type SkillItem = { id: string; name: string; description: string; compatibility: string; license: string; metadata: Record<string, string>; allowedTools: string; path: string; sourceType: 'folder' | 'zip' | 'git'; sourceRef: string; checksum: string; version: string; enabled: boolean; installedAt: string; updatedAt: string };
+type SkillSourceCandidate = { id: string; relativePath: string; name: string; description: string; license: string; version: string; compatibility: string; error: string };
+type SkillSourcePreview = { scanId: string; sourceType: 'folder' | 'zip' | 'git'; sourceRef: string; count: number; validCount: number; candidates: SkillSourceCandidate[] };
+type PluginItem = { id: string; name: string; version: string; description: string; sourceType: 'folder' | 'zip' | 'git'; sourceRef: string; path: string; checksum: string; enabled: boolean; grantedPermissions: string[]; dependencyStatus?: { missingCommands: string[]; missingSkills: string[]; missingMcpServers: string[]; ready: boolean }; manifest: { permissions: string[]; contributions: { mcp: string[]; skills: string[]; scripts: string[]; assets: string[]; ui: string[] }; dependencies: { commands: string[]; skills: string[]; mcpServers: string[] } } };
+type PluginCandidate = { id: string; relativePath: string; manifest: { id: string; name: string; version: string; description: string; permissions: string[]; contributions: { mcp: string[]; skills: string[]; scripts: string[]; assets: string[]; ui: string[] }; dependencies: { commands: string[]; skills: string[]; mcpServers: string[] } }; error: string; skillItems: Array<{ name: string; description: string; relativePath: string }>; mcpFiles: string[]; scriptFiles: string[]; assetFiles: string[]; uiFiles: string[] };
+type PluginSourcePreview = { scanId: string; sourceType: 'folder' | 'zip' | 'git'; sourceRef: string; count: number; validCount: number; candidates: PluginCandidate[] };
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark', accentColor: '#a78bfa', reduceMotion: false,
@@ -185,7 +190,7 @@ export default function App() {
       case 'skills':
         return <SkillsPage onToast={setToast} />;
       case 'extensions':
-        return <ComingSoonPage icon={Package} title="Extension hub" eyebrow="PHASE 5" description="A plugin package can bundle skills, MCP configuration, scripts, assets, and optional UI contributions under one inspectable manifest." features={['Local folder, ZIP, and Git sources', 'Dependency and compatibility checks', 'Permission review and rollback']} />;
+        return <ExtensionsPage onToast={setToast} />;
       default:
         return <OverviewPage health={health} systemInfo={systemInfo} events={events} lastChecked={lastChecked} onRefresh={refreshRuntime} busy={busy} />;
     }
@@ -248,13 +253,13 @@ export default function App() {
             <div className={`runtime-pill ${runtimeState}`}><span className="status-dot" />{runtimeState === 'ready' ? 'Runtime ready' : runtimeState === 'checking' ? 'Connecting' : 'Runtime offline'}</div>
             <button className="icon-button" onClick={() => void refreshRuntime()} disabled={busy} aria-label="Refresh status" title="Refresh status"><RefreshCw size={16} className={busy ? 'spin' : ''} /></button>
             <div className="topbar-divider" />
-            <button className="help-button" onClick={() => setToast('RelayDesk v0.5.0 · See docs/PHASE-4-REPORT.md')}><CircleHelp size={16} /><span>Help</span></button>
+            <button className="help-button" onClick={() => setToast('RelayDesk v0.6.0 · See docs/PHASE-5-REPORT.md')}><CircleHelp size={16} /><span>Help</span></button>
           </div>
         </header>
 
         <div className="page-wrap">
           <div className="page-content">{pageContent}</div>
-          <footer className="app-footer"><span>RELAYDESK <b>·</b> v0.5.0 SKILLS + MCP</span><span><LockKeyhole size={12} /> LOCAL-FIRST BY DEFAULT</span></footer>
+          <footer className="app-footer"><span>RELAYDESK <b>·</b> v0.6.0 PLUGINS + SKILLS + MCP</span><span><LockKeyhole size={12} /> LOCAL-FIRST BY DEFAULT</span></footer>
         </div>
       </main>
 
@@ -291,12 +296,13 @@ function OverviewPage({ health, systemInfo, events, lastChecked, onRefresh, busy
 
       <div className="dashboard-grid">
         <section className="panel roadmap-panel">
-          <div className="panel-heading"><div><div className="section-kicker">BUILD PLAN</div><h3>What comes next</h3></div><span className="mini-chip">PHASE 4 / 8</span></div>
+          <div className="panel-heading"><div><div className="section-kicker">BUILD PLAN</div><h3>What comes next</h3></div><span className="mini-chip">PHASE 5 / 8</span></div>
           <div className="roadmap-list">
             <RoadmapRow icon={Monitor} title="Desktop foundation" detail="App shell, local runtime, SQLite, settings, logs" status="complete" />
             <RoadmapRow icon={MessageSquareText} title="AI chat core" detail="RelayRouter, model discovery, streaming conversations" status="complete" />
             <RoadmapRow icon={Bot} title="Single Agent" detail="Modes, bounded tool loop, stop, retry, workspace tools" status="complete" />
-            <RoadmapRow icon={Plug} title="MCP runtime" detail="Local tools, server lifecycle, controlled execution" status="next" />
+            <RoadmapRow icon={Plug} title="MCP runtime" detail="Local tools, server lifecycle, controlled execution" status="complete" />
+            <RoadmapRow icon={Sparkles} title="Skills + extension system" detail="Multi-source skill collections, plugin install, permissions, updates" status="next" />
           </div>
           <div className="panel-bottom-note"><span>Small, verifiable milestones.</span><span>Built in layers <ArrowDownRight size={13} /></span></div>
         </section>
@@ -876,10 +882,11 @@ function SkillsPage({ onToast }: { onToast: (message: string) => void }) {
   const [gitUrl, setGitUrl] = useState('');
   const [selectedSkill, setSelectedSkill] = useState('');
   const [skillDocument, setSkillDocument] = useState('');
+  const [preview, setPreview] = useState<SkillSourcePreview | null>(null);
+  const [selectedCandidates, setSelectedCandidates] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState('');
   const [error, setError] = useState('');
-
   const selected = skills.find((skill) => skill.name === selectedSkill) ?? null;
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -892,54 +899,59 @@ function SkillsPage({ onToast }: { onToast: (message: string) => void }) {
   }, [selectedSkill]);
   useEffect(() => { void refresh(); }, [refresh]);
 
-  const install = async (method: 'folder' | 'zip' | 'git') => {
-    const id = `install-${method}`; setBusyId(id); setError('');
+  const scan = async (method: 'folder' | 'zip' | 'git') => {
+    const id = `scan-${method}`; setBusyId(id); setError(''); setPreview(null); setSelectedCandidates([]);
     try {
       const input = method === 'folder' ? { path: folderPath.trim() } : method === 'zip' ? { path: zipPath.trim() } : { url: gitUrl.trim() };
-      const result = await runtimeRequest<{ name: string; description: string }>(`skills.install.${method}`, input);
-      if (method === 'folder') setFolderPath('');
-      if (method === 'zip') setZipPath('');
-      if (method === 'git') setGitUrl('');
-      setSelectedSkill(result.name); setSkillDocument(''); await refresh();
-      onToast(`Installed skill: ${result.name}`);
+      const result = await runtimeRequest<SkillSourcePreview>(`skills.source.scan.${method}`, input);
+      setPreview(result); setSelectedCandidates(result.candidates.filter((item) => !item.error).map((item) => item.id));
+      onToast(`Found ${result.validCount} valid skill(s). Review and choose what to install.`);
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusyId(''); }
   };
-
+  const cancelPreview = async () => {
+    if (!preview) return;
+    try { await runtimeRequest('skills.source.cancel', { scanId: preview.scanId }); }
+    catch { /* Staging expires automatically; cancel is best effort. */ }
+    setPreview(null); setSelectedCandidates([]);
+  };
+  const installSelected = async () => {
+    if (!preview || !selectedCandidates.length) return;
+    setBusyId('install-selected'); setError('');
+    try {
+      const result = await runtimeRequest<{ installed: Array<{ name: string }>; skipped: Array<{ name: string; error: string }> }>('skills.source.install', { scanId: preview.scanId, skillIds: selectedCandidates });
+      const first = result.installed[0]?.name ?? '';
+      setPreview(null); setSelectedCandidates([]); setSelectedSkill(first); setSkillDocument(''); await refresh();
+      onToast(`Installed ${result.installed.length} skill(s). ${result.skipped.length} skipped.`);
+      if (result.skipped.length) setError(result.skipped.map((item) => `${item.name}: ${item.error}`).join('\n'));
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+  const toggleCandidate = (id: string) => setSelectedCandidates((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
   const toggleSkill = async (skill: SkillItem) => {
     setBusyId(`toggle-${skill.name}`); setError('');
-    try {
-      await runtimeRequest('skills.enable', { name: skill.name, enabled: !skill.enabled });
-      await refresh(); onToast(`${skill.name} ${skill.enabled ? 'disabled' : 'enabled'} for Agent discovery.`);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    try { await runtimeRequest('skills.enable', { name: skill.name, enabled: !skill.enabled }); await refresh(); onToast(`${skill.name} ${skill.enabled ? 'disabled' : 'enabled'} for Agent discovery.`); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusyId(''); }
   };
-
   const inspectSkill = async (skill: SkillItem) => {
     setBusyId(`inspect-${skill.name}`); setError('');
-    try {
-      const result = await runtimeRequest<{ content: string }>('skills.readme', { name: skill.name });
-      setSelectedSkill(skill.name); setSkillDocument(result.content);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    try { const result = await runtimeRequest<{ content: string }>('skills.readme', { name: skill.name }); setSelectedSkill(skill.name); setSkillDocument(result.content); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusyId(''); }
   };
-
   const updateSkill = async (skill: SkillItem) => {
     setBusyId(`update-${skill.name}`); setError('');
-    try {
-      await runtimeRequest('skills.update', { name: skill.name });
-      await refresh(); onToast(`Updated ${skill.name} from its original source.`);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    try { await runtimeRequest('skills.update', { name: skill.name }); await refresh(); onToast(`Updated ${skill.name} from its original source.`); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusyId(''); }
   };
-
   const refreshSkill = async (skill: SkillItem) => {
     setBusyId(`refresh-${skill.name}`); setError('');
     try { await runtimeRequest('skills.refresh', { name: skill.name }); await refresh(); onToast(`Refreshed metadata for ${skill.name}.`); }
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusyId(''); }
   };
-
   const removeSkill = async (skill: SkillItem) => {
     if (!window.confirm(`Remove skill "${skill.name}" and its installed files? The original source will not be deleted.`)) return;
     setBusyId(`remove-${skill.name}`); setError('');
@@ -947,36 +959,180 @@ function SkillsPage({ onToast }: { onToast: (message: string) => void }) {
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusyId(''); }
   };
-
   return <div className="skills-page">
-    <div className="eyebrow">PHASE 4 · REUSABLE AGENT WORKFLOWS <span className="eyebrow-line" /></div>
-    <div className="chat-heading"><div><h1>Skills library</h1><p className="page-lede">Install reusable workflows, inspect their instructions, and decide which skills your Agent may discover.</p></div><button className="button button-quiet" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh</button></div>
-    {error && <div className="chat-error"><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error"><X size={14} /></button></div>}
+    <div className="eyebrow">PHASE 5 · SKILLS COLLECTIONS & WORKFLOWS <span className="eyebrow-line" /></div>
+    <div className="chat-heading"><div><h1>Skills library</h1><p className="page-lede">Scan a complete folder, ZIP, or Git repository, preview every SKILL.md found, then choose what to install.</p></div><button className="button button-quiet" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh</button></div>
+    {error && <div className="chat-error"><span style={{ whiteSpace: 'pre-wrap' }}>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error"><X size={14} /></button></div>}
     <section className="skills-summary-grid">
       <div className="panel skills-summary-card"><span>INSTALLED</span><strong>{skills.length}</strong><small>Local skill packages</small></div>
       <div className="panel skills-summary-card"><span>ENABLED</span><strong>{skills.filter((skill) => skill.enabled).length}</strong><small>Metadata visible to Agent</small></div>
       <div className="panel skills-summary-card"><span>SKILL STORAGE</span><small className="skills-path">{skillsDirectory || 'Loading…'}</small></div>
     </section>
     <section className="panel skills-install-panel">
-      <div className="panel-heading"><div><div className="section-kicker">INSTALL A SKILL</div><h3>Import from a source</h3></div><span className="mini-chip">AGENT SKILLS · SKILL.md</span></div>
+      <div className="panel-heading"><div><div className="section-kicker">SCAN SOURCE FIRST</div><h3>Import skills from a collection</h3></div><span className="mini-chip">MULTI-SKILL PREVIEW</span></div>
       <div className="skills-install-grid">
-        <div className="skills-install-card"><div className="skills-install-title"><FolderKanban size={16} /><strong>Local folder</strong></div><p>Select a folder containing a SKILL.md file.</p><input className="form-input" value={folderPath} onChange={(event) => setFolderPath(event.target.value)} placeholder="D:\\Skills\\my-skill" /><button className="button button-primary" onClick={() => void install('folder')} disabled={!folderPath.trim() || busyId === 'install-folder'}>{busyId === 'install-folder' ? 'Installing…' : 'Install folder'}</button></div>
-        <div className="skills-install-card"><div className="skills-install-title"><FileCode2 size={16} /><strong>ZIP package</strong></div><p>Import a ZIP with SKILL.md at its root or one folder below.</p><input className="form-input" value={zipPath} onChange={(event) => setZipPath(event.target.value)} placeholder="D:\\Downloads\\skill.zip" /><button className="button button-primary" onClick={() => void install('zip')} disabled={!zipPath.trim() || busyId === 'install-zip'}>{busyId === 'install-zip' ? 'Installing…' : 'Install ZIP'}</button></div>
-        <div className="skills-install-card"><div className="skills-install-title"><Workflow size={16} /><strong>Git repository</strong></div><p>Clone a trusted HTTPS or SSH repository's default branch.</p><input className="form-input" value={gitUrl} onChange={(event) => setGitUrl(event.target.value)} placeholder="https://github.com/user/skill-repo.git" /><button className="button button-primary" onClick={() => void install('git')} disabled={!gitUrl.trim() || busyId === 'install-git'}>{busyId === 'install-git' ? 'Cloning…' : 'Install from Git'}</button></div>
+        <div className="skills-install-card"><div className="skills-install-title"><FolderKanban size={16} /><strong>Local folder</strong></div><p>Scan recursively for all SKILL.md files inside this folder.</p><input className="form-input" value={folderPath} onChange={(event) => setFolderPath(event.target.value)} placeholder="D:\\MyAutSkills\\skills" /><button className="button button-primary" onClick={() => void scan('folder')} disabled={!folderPath.trim() || busyId !== ''}>{busyId === 'scan-folder' ? 'Scanning…' : 'Scan folder'}</button></div>
+        <div className="skills-install-card"><div className="skills-install-title"><FileCode2 size={16} /><strong>ZIP package</strong></div><p>Scan all nested skill folders in a ZIP; install only selected entries.</p><input className="form-input" value={zipPath} onChange={(event) => setZipPath(event.target.value)} placeholder="D:\\Downloads\\skills.zip" /><button className="button button-primary" onClick={() => void scan('zip')} disabled={!zipPath.trim() || busyId !== ''}>{busyId === 'scan-zip' ? 'Scanning…' : 'Scan ZIP'}</button></div>
+        <div className="skills-install-card"><div className="skills-install-title"><Workflow size={16} /><strong>Git repository / GitHub URL</strong></div><p>Accepts repository URL, GitHub tree folder, blob SKILL.md, or raw SKILL.md URL.</p><input className="form-input" value={gitUrl} onChange={(event) => setGitUrl(event.target.value)} placeholder="https://github.com/DietrichGebert/ponytail/tree/main/skills" /><button className="button button-primary" onClick={() => void scan('git')} disabled={!gitUrl.trim() || busyId !== ''}>{busyId === 'scan-git' ? 'Downloading repository…' : 'Fetch & preview'}</button></div>
       </div>
-      <div className="skills-security-note"><ShieldCheck size={14} /><span>Skill files are treated as untrusted instructions. Scripts are stored as package files but are never executed automatically. Review a skill before enabling it.</span></div>
+      {preview && <section className="skills-preview-panel">
+        <div className="panel-heading"><div><div className="section-kicker">SOURCE PREVIEW · {preview.sourceType.toUpperCase()}</div><h3>{preview.validCount} valid skills found</h3><small className="skills-path">{preview.sourceRef}</small></div><div className="skills-preview-summary">{selectedCandidates.length} selected / {preview.validCount}</div></div>
+        <div className="skills-preview-toolbar"><button className="button button-quiet" onClick={() => setSelectedCandidates(preview.candidates.filter((item) => !item.error).map((item) => item.id))}>Select all valid</button><button className="button button-quiet" onClick={() => setSelectedCandidates([])}>Clear selection</button></div>
+        <div className="skills-candidate-list">{preview.candidates.map((candidate) => <label className={`skills-candidate ${candidate.error ? 'invalid' : ''}`} key={candidate.id}>
+          <input type="checkbox" checked={selectedCandidates.includes(candidate.id)} disabled={Boolean(candidate.error)} onChange={() => toggleCandidate(candidate.id)} />
+          <span className="skills-candidate-copy"><strong>{candidate.name}</strong><small>{candidate.relativePath}</small><span>{candidate.error || candidate.description || 'No description available.'}</span></span>
+          <span className={`mini-chip ${candidate.error ? '' : 'active'}`}>{candidate.error ? 'INVALID' : `v${candidate.version}`}</span>
+        </label>)}</div>
+        <div className="skills-preview-actions"><button className="button button-quiet" onClick={() => void cancelPreview()} disabled={busyId !== ''}>Cancel</button><button className="button button-primary" onClick={() => void installSelected()} disabled={!selectedCandidates.length || busyId !== ''}>{busyId === 'install-selected' ? 'Installing selected…' : `Install ${selectedCandidates.length} selected skill(s)`}</button></div>
+      </section>}
+      <div className="skills-security-note"><ShieldCheck size={14} /><span>Repositories and packages are first staged locally. Review skill metadata before installation or enabling. Scripts are stored as files and never executed automatically.</span></div>
     </section>
     <div className="skills-content-grid">
       <section className="panel skills-list-panel"><div className="panel-heading"><div><div className="section-kicker">LOCAL LIBRARY</div><h3>Installed skills</h3></div><span className="activity-count">{skills.length} SKILLS</span></div>
-        {loading ? <div className="chat-empty"><RefreshCw size={18} className="spin" />Loading skills…</div> : skills.length === 0 ? <div className="empty-activity"><Sparkles size={20} /><strong>No skills installed</strong><span>Import a folder, ZIP, or Git repository to add your first workflow.</span></div> : <div className="skills-list">{skills.map((skill) => <article className={`skills-item ${selectedSkill === skill.name ? 'selected' : ''}`} key={skill.id}>
-          <div className="skills-item-main"><div className="skills-item-icon"><Sparkles size={16} /></div><div className="skills-item-copy"><strong>{skill.name}</strong><p>{skill.description}</p><small>{skill.sourceType.toUpperCase()} · v{skill.version} · {skill.checksum.slice(0, 10)}</small></div><label className="skills-toggle"><input type="checkbox" checked={skill.enabled} onChange={() => void toggleSkill(skill)} disabled={busyId === `toggle-${skill.name}`} /> <span>{skill.enabled ? 'Enabled' : 'Disabled'}</span></label></div>
-          <div className="skills-item-actions"><button className="button button-quiet" onClick={() => void inspectSkill(skill)} disabled={busyId === `inspect-${skill.name}`}>View SKILL.md</button><button className="button button-quiet" onClick={() => void refreshSkill(skill)} disabled={busyId === `refresh-${skill.name}`}>Refresh metadata</button><button className="button button-quiet" onClick={() => void updateSkill(skill)} disabled={busyId === `update-${skill.name}`}>Update source</button><button className="icon-button small danger-icon" onClick={() => void removeSkill(skill)} title="Remove skill" disabled={busyId === `remove-${skill.name}`}><Trash2 size={13} /></button></div>
+        {loading ? <div className="chat-empty"><RefreshCw size={18} className="spin" />Loading skills…</div> : skills.length === 0 ? <div className="empty-activity"><Sparkles size={20} /><strong>No skills installed</strong><span>Scan a folder, ZIP, or GitHub repository to add your first workflow.</span></div> : <div className="skills-list">{skills.map((skill) => <article className={`skills-item ${selectedSkill === skill.name ? 'selected' : ''}`} key={skill.id}>
+          <div className="skills-item-main"><div className="skills-item-icon"><Sparkles size={16} /></div><div className="skills-item-copy"><strong>{skill.name}</strong><p>{skill.description}</p><small>{skill.sourceType.toUpperCase()} · v{skill.version} · {skill.checksum.slice(0, 10)}</small></div><label className="skills-toggle"><input type="checkbox" checked={skill.enabled} onChange={() => void toggleSkill(skill)} disabled={busyId !== ''} /> <span>{skill.enabled ? 'Enabled' : 'Disabled'}</span></label></div>
+          <div className="skills-item-actions"><button className="button button-quiet" onClick={() => void inspectSkill(skill)} disabled={busyId !== ''}>View SKILL.md</button><button className="button button-quiet" onClick={() => void refreshSkill(skill)} disabled={busyId !== ''}>Refresh metadata</button><button className="button button-quiet" onClick={() => void updateSkill(skill)} disabled={busyId !== ''}>Update source</button><button className="icon-button small danger-icon" onClick={() => void removeSkill(skill)} title="Remove skill" disabled={busyId !== ''}><Trash2 size={13} /></button></div>
         </article>)}</div>}
       </section>
-      <aside className="panel skills-detail-panel"><div className="section-kicker">SKILL INSPECTOR</div><h3>{selected?.name ?? 'Select a skill'}</h3>{selected ? <><p>{selected.description}</p><div className="skills-meta-row"><span>Compatibility</span><code>{selected.compatibility || 'Not declared'}</code></div><div className="skills-meta-row"><span>License</span><code>{selected.license || 'Not declared'}</code></div><div className="skills-meta-row"><span>Allowed tools</span><code>{selected.allowedTools || 'Not declared'}</code></div><div className="skills-meta-row"><span>Source</span><code>{selected.sourceRef}</code></div><div className="skills-meta-row"><span>Install path</span><code>{selected.path}</code></div></> : <p>Inspect a skill to view its metadata and full SKILL.md content.</p>}
-        {skillDocument && <pre className="skills-document">{skillDocument}</pre>}
-      </aside>
+      <aside className="panel skills-detail-panel"><div className="section-kicker">SKILL INSPECTOR</div><h3>{selected?.name ?? 'Select a skill'}</h3>{selected ? <><p>{selected.description}</p><div className="skills-meta-row"><span>Compatibility</span><code>{selected.compatibility || 'Not declared'}</code></div><div className="skills-meta-row"><span>License</span><code>{selected.license || 'Not declared'}</code></div><div className="skills-meta-row"><span>Allowed tools</span><code>{selected.allowedTools || 'Not declared'}</code></div><div className="skills-meta-row"><span>Source</span><code>{selected.sourceRef}</code></div><div className="skills-meta-row"><span>Install path</span><code>{selected.path}</code></div></> : <p>Inspect a skill to view its metadata and full SKILL.md content.</p>}{skillDocument && <pre className="skills-document">{skillDocument}</pre>}</aside>
     </div>
+  </div>;
+}
+
+function ExtensionsPage({ onToast }: { onToast: (message: string) => void }) {
+  const [plugins, setPlugins] = useState<PluginItem[]>([]);
+  const [pluginDirectory, setPluginDirectory] = useState('');
+  const [folderPath, setFolderPath] = useState('');
+  const [zipPath, setZipPath] = useState('');
+  const [gitUrl, setGitUrl] = useState('');
+  const [preview, setPreview] = useState<PluginSourcePreview | null>(null);
+  const [selectedPluginIds, setSelectedPluginIds] = useState<string[]>([]);
+  const [grants, setGrants] = useState<Record<string, string[]>>({});
+  const [installSkills, setInstallSkills] = useState<string[]>([]);
+  const [selectedPlugin, setSelectedPlugin] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [detail, setDetail] = useState<{ files: string[]; manifest: PluginItem['manifest']; dependencyStatus?: PluginItem['dependencyStatus'] } | null>(null);
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try { const result = await runtimeRequest<{ plugins: PluginItem[]; pluginsDirectory: string }>('plugins.list'); setPlugins(result.plugins); setPluginDirectory(result.pluginsDirectory); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setLoading(false); }
+  }, []);
+  useEffect(() => { void refresh(); }, [refresh]);
+  const scan = async (source: 'folder' | 'zip' | 'git') => {
+    setBusy(`scan-${source}`); setError(''); setPreview(null); setSelectedPluginIds([]); setGrants({}); setInstallSkills([]);
+    try {
+      const params = source === 'folder' ? { path: folderPath.trim() } : source === 'zip' ? { path: zipPath.trim() } : { url: gitUrl.trim() };
+      const result = await runtimeRequest<PluginSourcePreview>(`plugins.scan.${source}`, params);
+      setPreview(result); setSelectedPluginIds(result.candidates.filter((item) => !item.error).map((item) => item.id));
+      onToast(`Found ${result.validCount} valid plugin package(s). Review before installing.`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusy(''); }
+  };
+  const cancelPreview = async () => {
+    if (!preview) return;
+    try { await runtimeRequest('plugins.scan.cancel', { scanId: preview.scanId }); } catch { /* expires automatically */ }
+    setPreview(null); setSelectedPluginIds([]);
+  };
+  const toggleGrant = (candidateId: string, permission: string) => setGrants((current) => {
+    const values = current[candidateId] ?? [];
+    return { ...current, [candidateId]: values.includes(permission) ? values.filter((item) => item !== permission) : [...values, permission] };
+  });
+  const installSelected = async () => {
+    if (!preview || !selectedPluginIds.length) return;
+    setBusy('install'); setError('');
+    try {
+      const skillNames = preview.candidates.filter((candidate) => selectedPluginIds.includes(candidate.id)).flatMap((candidate) => candidate.skillItems.map((item) => item.name)).filter((name) => installSkills.includes(name));
+      const result = await runtimeRequest<{ installed: Array<{ id: string; name: string; version: string; installedSkills: string[] }>; failures: Array<{ id: string; error: string }> }>('plugins.install', { scanId: preview.scanId, pluginIds: selectedPluginIds, grants, installSkills: skillNames });
+      setPreview(null); setSelectedPluginIds([]); setInstallSkills([]); await refresh();
+      onToast(`Installed ${result.installed.length} plugin(s). ${result.failures.length} issue(s).`);
+      if (result.failures.length) setError(result.failures.map((item) => `${item.id}: ${item.error}`).join('\n'));
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusy(''); }
+  };
+  const togglePlugin = async (plugin: PluginItem) => {
+    setBusy(plugin.id); setError('');
+    try { await runtimeRequest('plugins.enable', { id: plugin.id, enabled: !plugin.enabled }); await refresh(); onToast(`${plugin.name} ${plugin.enabled ? 'disabled' : 'enabled'}.`); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusy(''); }
+  };
+  const inspectPlugin = async (plugin: PluginItem) => {
+    setBusy(`inspect-${plugin.id}`); setError('');
+    try { const result = await runtimeRequest<{ files: string[]; manifest: PluginItem['manifest']; dependencyStatus: PluginItem['dependencyStatus'] }>('plugins.inspect', { id: plugin.id }); setSelectedPlugin(plugin.id); setDetail(result); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusy(''); }
+  };
+  const savePermissions = async (plugin: PluginItem, granted: string[]) => {
+    setBusy(`permissions-${plugin.id}`); setError('');
+    try { await runtimeRequest('plugins.permissions', { id: plugin.id, granted }); await refresh(); onToast(`Permissions updated for ${plugin.name}.`); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusy(''); }
+  };
+  const updatePlugin = async (plugin: PluginItem) => {
+    setBusy(`update-${plugin.id}`); setError('');
+    try {
+      const result = await runtimeRequest<{ installed: Array<{ version: string }>; failures: Array<{ error: string }> }>('plugins.update', { id: plugin.id });
+      await refresh();
+      if (result.failures.length) setError(result.failures.map((item) => item.error).join('\n'));
+      else onToast(`Updated ${plugin.name} to ${result.installed[0]?.version ?? 'the latest source version'}. Plugin remains disabled until you enable it.`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusy(''); }
+  };
+  const rollback = async (plugin: PluginItem) => {
+    if (!window.confirm(`Roll back ${plugin.name} to its previous installed version? The plugin will be disabled afterward.`)) return;
+    setBusy(`rollback-${plugin.id}`); setError('');
+    try { const result = await runtimeRequest<{ version: string }>('plugins.rollback', { id: plugin.id }); await refresh(); onToast(`Rolled back ${plugin.name} to ${result.version}.`); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusy(''); }
+  };
+  const removePlugin = async (plugin: PluginItem) => {
+    if (!window.confirm(`Uninstall ${plugin.name} and all retained versions? Separately installed skills will remain in Skills Library.`)) return;
+    setBusy(`remove-${plugin.id}`); setError('');
+    try { await runtimeRequest('plugins.remove', { id: plugin.id }); if (selectedPlugin === plugin.id) { setSelectedPlugin(''); setDetail(null); } await refresh(); onToast(`Removed ${plugin.name}.`); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusy(''); }
+  };
+  const toggleSelectedPlugin = (id: string) => setSelectedPluginIds((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
+  return <div className="skills-page">
+    <div className="eyebrow">PHASE 5 · EXTENSION ECOSYSTEM <span className="eyebrow-line" /></div>
+    <div className="chat-heading"><div><h1>Extension hub</h1><p className="page-lede">Install inspectable plugin packages that can bundle skills, MCP configuration, scripts, assets, and optional UI contributions.</p></div><button className="button button-quiet" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh</button></div>
+    {error && <div className="chat-error"><span style={{ whiteSpace: 'pre-wrap' }}>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error"><X size={14} /></button></div>}
+    <section className="skills-summary-grid">
+      <div className="panel skills-summary-card"><span>INSTALLED PLUGINS</span><strong>{plugins.length}</strong><small>Local extension packages</small></div>
+      <div className="panel skills-summary-card"><span>ENABLED</span><strong>{plugins.filter((plugin) => plugin.enabled).length}</strong><small>Installed and enabled packages</small></div>
+      <div className="panel skills-summary-card"><span>PLUGIN STORAGE</span><small className="skills-path">{pluginDirectory || 'Loading…'}</small></div>
+    </section>
+    <section className="panel skills-install-panel">
+      <div className="panel-heading"><div><div className="section-kicker">PLUGIN INSTALLER</div><h3>Scan a plugin package</h3></div><span className="mini-chip">MANIFEST.JSON</span></div>
+      <div className="skills-install-grid">
+        <div className="skills-install-card"><div className="skills-install-title"><FolderKanban size={16} /><strong>Local folder</strong></div><p>Scan a plugin directory or collection containing manifest.json.</p><input className="form-input" value={folderPath} onChange={(event) => setFolderPath(event.target.value)} placeholder="D:\\Plugins\\my-plugin" /><button className="button button-primary" onClick={() => void scan('folder')} disabled={!folderPath.trim() || busy !== ''}>{busy === 'scan-folder' ? 'Scanning…' : 'Scan folder'}</button></div>
+        <div className="skills-install-card"><div className="skills-install-title"><FileCode2 size={16} /><strong>ZIP package</strong></div><p>Preview the manifest and contributions before installation.</p><input className="form-input" value={zipPath} onChange={(event) => setZipPath(event.target.value)} placeholder="D:\\Downloads\\plugin.zip" /><button className="button button-primary" onClick={() => void scan('zip')} disabled={!zipPath.trim() || busy !== ''}>{busy === 'scan-zip' ? 'Scanning…' : 'Scan ZIP'}</button></div>
+        <div className="skills-install-card"><div className="skills-install-title"><Workflow size={16} /><strong>Git repository</strong></div><p>Accepts repository and GitHub tree/blob paths.</p><input className="form-input" value={gitUrl} onChange={(event) => setGitUrl(event.target.value)} placeholder="https://github.com/user/plugin-repo/tree/main/plugin" /><button className="button button-primary" onClick={() => void scan('git')} disabled={!gitUrl.trim() || busy !== ''}>{busy === 'scan-git' ? 'Downloading…' : 'Fetch & preview'}</button></div>
+      </div>
+      {preview && <section className="skills-preview-panel">
+        <div className="panel-heading"><div><div className="section-kicker">PLUGIN PREVIEW</div><h3>{preview.validCount} valid package(s) found</h3><small className="skills-path">{preview.sourceRef}</small></div><span className="skills-preview-summary">{selectedPluginIds.length} selected</span></div>
+        <div className="skills-preview-toolbar"><button className="button button-quiet" onClick={() => setSelectedPluginIds(preview.candidates.filter((item) => !item.error).map((item) => item.id))}>Select all valid</button><button className="button button-quiet" onClick={() => setSelectedPluginIds([])}>Clear selection</button></div>
+        <div className="skills-candidate-list">{preview.candidates.map((candidate) => <article className={`skills-candidate ${candidate.error ? 'invalid' : ''}`} key={candidate.id}>
+          <label className="plugin-candidate-heading"><input type="checkbox" checked={selectedPluginIds.includes(candidate.id)} disabled={Boolean(candidate.error)} onChange={() => toggleSelectedPlugin(candidate.id)} /><span className="skills-candidate-copy"><strong>{candidate.manifest.name || candidate.relativePath}</strong><small>{candidate.manifest.id} · {candidate.manifest.version}</small><span>{candidate.error || candidate.manifest.description}</span></span></label>
+          {!candidate.error && <div className="plugin-contributions"><span>MCP: {candidate.mcpFiles.length}</span><span>Skills: {candidate.skillItems.length}</span><span>Scripts: {candidate.scriptFiles.length}</span><span>Assets: {candidate.assetFiles.length}</span><span>UI: {candidate.uiFiles.length}</span></div>}
+          {!candidate.error && selectedPluginIds.includes(candidate.id) && <div className="plugin-permission-review"><strong>Requested permissions — grant only what you trust</strong>{candidate.manifest.permissions.length ? candidate.manifest.permissions.map((permission) => <label key={permission}><input type="checkbox" checked={(grants[candidate.id] ?? []).includes(permission)} onChange={() => toggleGrant(candidate.id, permission)} /> {permission}</label>) : <small>No permissions requested.</small>}</div>}
+          {!candidate.error && selectedPluginIds.includes(candidate.id) && candidate.skillItems.length > 0 && <div className="plugin-skill-review"><strong>Bundled skills — choose which to add to Skills Library</strong>{candidate.skillItems.map((skill) => <label key={skill.name}><input type="checkbox" checked={installSkills.includes(skill.name)} onChange={() => setInstallSkills((current) => current.includes(skill.name) ? current.filter((item) => item !== skill.name) : [...current, skill.name])} /> <span><b>{skill.name}</b><small>{skill.description}</small></span></label>)}</div>}
+        </article>)}</div>
+        <div className="skills-security-note"><ShieldCheck size={14} /><span>Plugin scripts will not execute on install. MCP configurations are shown as package contributions and are not auto-connected. UI extension files are stored but not dynamically loaded in this release.</span></div>
+        <div className="skills-preview-actions"><button className="button button-quiet" onClick={() => void cancelPreview()} disabled={busy !== ''}>Cancel</button><button className="button button-primary" onClick={() => void installSelected()} disabled={!selectedPluginIds.length || busy !== ''}>{busy === 'install' ? 'Installing…' : `Install ${selectedPluginIds.length} selected plugin(s)`}</button></div>
+      </section>}
+    </section>
+    <section className="panel skills-list-panel">
+      <div className="panel-heading"><div><div className="section-kicker">INSTALLED EXTENSIONS</div><h3>Plugin library</h3></div><span className="activity-count">{plugins.length} PLUGINS</span></div>
+      {loading ? <div className="chat-empty"><RefreshCw size={18} className="spin" />Loading plugins…</div> : plugins.length === 0 ? <div className="empty-activity"><Package size={20} /><strong>No plugins installed</strong><span>Scan a local folder, ZIP, or Git repository to install a plugin.</span></div> : <div className="skills-list">{plugins.map((plugin) => <article className={`skills-item ${selectedPlugin === plugin.id ? 'selected' : ''}`} key={plugin.id}>
+        <div className="skills-item-main"><div className="skills-item-icon"><Package size={16} /></div><div className="skills-item-copy"><strong>{plugin.name}</strong><p>{plugin.description}</p><small>{plugin.id} · v{plugin.version} · {plugin.sourceType.toUpperCase()}</small></div><label className="skills-toggle"><input type="checkbox" checked={plugin.enabled} onChange={() => void togglePlugin(plugin)} disabled={busy !== ''} /> <span>{plugin.enabled ? 'Enabled' : 'Disabled'}</span></label></div>
+        {plugin.dependencyStatus && !plugin.dependencyStatus.ready && <div className="plugin-dependency-warning"><AlertTriangle size={13} /><span>Missing dependencies: {[...plugin.dependencyStatus.missingCommands, ...plugin.dependencyStatus.missingSkills, ...plugin.dependencyStatus.missingMcpServers].join(', ')}</span></div>}
+        <div className="skills-item-actions"><button className="button button-quiet" onClick={() => void inspectPlugin(plugin)} disabled={busy !== ''}>Inspect</button><button className="button button-quiet" onClick={() => void updatePlugin(plugin)} disabled={busy !== ''}>Update source</button><button className="button button-quiet" onClick={() => void rollback(plugin)} disabled={busy !== ''}>Rollback</button><button className="icon-button small danger-icon" onClick={() => void removePlugin(plugin)} title="Uninstall plugin" disabled={busy !== ''}><Trash2 size={13} /></button></div>
+        {selectedPlugin === plugin.id && detail && <div className="plugin-detail-block"><strong>Dependencies</strong>{detail.dependencyStatus?.ready ? <small>All declared dependencies are available.</small> : <><small>Missing commands: {(detail.dependencyStatus?.missingCommands ?? []).join(', ') || 'none'}</small><small>Missing skills: {(detail.dependencyStatus?.missingSkills ?? []).join(', ') || 'none'}</small><small>Missing MCP servers: {(detail.dependencyStatus?.missingMcpServers ?? []).join(', ') || 'none'}</small></>}<strong>Permissions</strong>{plugin.manifest.permissions.length ? plugin.manifest.permissions.map((permission) => <label key={permission}><input type="checkbox" checked={plugin.grantedPermissions.includes(permission)} onChange={(event) => void savePermissions(plugin, event.target.checked ? [...plugin.grantedPermissions, permission] : plugin.grantedPermissions.filter((item) => item !== permission))} /> {permission}</label>) : <small>No permissions declared.</small>}<strong>Files ({detail.files.length})</strong><pre>{detail.files.slice(0, 80).join('\n')}</pre><small>Scripts are not run automatically. UI extensions are not loaded dynamically.</small></div>}
+      </article>)}</div>}
+    </section>
   </div>;
 }
 
@@ -1043,6 +1199,6 @@ function SettingsPage({ settings, systemInfo, apiConfigured, onSave, onRefresh, 
       <section className="panel settings-panel"><div className="settings-panel-title"><div className="settings-panel-icon"><Database size={17} /></div><div><h3>Local data</h3><span>Application data is stored on this device.</span></div></div>
         <div className="path-row"><span>Data directory</span><code>{systemInfo?.dataDirectory ?? 'Waiting for runtime…'}</code></div><div className="path-row"><span>SQLite database</span><code>{systemInfo?.databasePath ?? 'Waiting for runtime…'}</code></div><div className="path-row"><span>Runtime</span><code>{systemInfo ? `${systemInfo.nodeVersion} · ${systemInfo.platform}/${systemInfo.architecture}` : 'Not connected'}</code></div>
       </section>
-    </div><div className="settings-side"><section className="panel diagnostics-card"><div className="section-kicker">DIAGNOSTICS</div><h3>Runtime health</h3><p>Check that the desktop shell can communicate with the local Node runtime and database.</p><button className="button button-primary full-width" onClick={onRefresh} disabled={busy}><RefreshCw size={14} className={busy ? 'spin' : ''} /> Run health check</button><div className="diagnostics-foot"><ShieldCheck size={14} /> Provider secrets are held by the OS credential store.</div></section><section className="panel version-card"><div className="section-kicker">APPLICATION</div><div className="version-line"><span>RelayDesk</span><strong>v0.5.0</strong></div><div className="version-line"><span>Milestone</span><strong>4 / 8</strong></div><div className="version-line"><span>Storage</span><strong>SQLite</strong></div><div className="version-line"><span>Desktop shell</span><strong>Tauri 2</strong></div></section></div></div>
+    </div><div className="settings-side"><section className="panel diagnostics-card"><div className="section-kicker">DIAGNOSTICS</div><h3>Runtime health</h3><p>Check that the desktop shell can communicate with the local Node runtime and database.</p><button className="button button-primary full-width" onClick={onRefresh} disabled={busy}><RefreshCw size={14} className={busy ? 'spin' : ''} /> Run health check</button><div className="diagnostics-foot"><ShieldCheck size={14} /> Provider secrets are held by the OS credential store.</div></section><section className="panel version-card"><div className="section-kicker">APPLICATION</div><div className="version-line"><span>RelayDesk</span><strong>v0.6.0</strong></div><div className="version-line"><span>Milestone</span><strong>5 / 8</strong></div><div className="version-line"><span>Storage</span><strong>SQLite</strong></div><div className="version-line"><span>Desktop shell</span><strong>Tauri 2</strong></div></section></div></div>
   </div>;
 }

@@ -6,7 +6,7 @@ import { basename, isAbsolute, join } from 'node:path';
 import { writeRuntimeLog } from "./core.js";
 const MODERN_PROTOCOL = '2026-07-28';
 const LEGACY_PROTOCOL = '2025-11-25';
-const CLIENT_INFO = { name: 'RelayDesk', version: '0.5.0' };
+const CLIENT_INFO = { name: 'RelayDesk', version: '0.6.0' };
 const MAX_LINE_BYTES = 1_000_000;
 const MAX_TOOL_RESULT_CHARS = 40_000;
 const MAX_TOOLS_PER_SERVER = 250;

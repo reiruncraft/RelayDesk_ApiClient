@@ -176,3 +176,67 @@ test('Agent sees enabled skill metadata only and has lazy-load tools in read-onl
     assert.doesNotMatch(agentTestHelpers.modePrompt('ask', null, env.db), /sample-workflow/);
   } finally { env.cleanup(); }
 });
+
+test('folder scan previews multiple nested skills and installs only the selected entries', async () => {
+  const env = setup();
+  try {
+    const source = join(env.root, 'many-skills');
+    for (const name of ['ponytail-audit', 'ponytail-review', 'ponytail-help']) {
+      mkdirSync(join(source, name), { recursive: true });
+      writeFileSync(join(source, name, 'SKILL.md'), sampleSkill().replace('sample-workflow', name).replace('A helpful local workflow.', `Workflow ${name}.`));
+    }
+    const preview = await handleSkillsRequest('skills.source.scan.folder', { path: source }, env.db, env.context) as { scanId: string; count: number; candidates: Array<{ id: string; name: string; error: string }> };
+    assert.equal(preview.count, 3);
+    assert.deepEqual(preview.candidates.map((item) => item.name).sort(), ['ponytail-audit', 'ponytail-help', 'ponytail-review']);
+    const selected = preview.candidates.filter((item) => item.name !== 'ponytail-help').map((item) => item.id);
+    const installed = await handleSkillsRequest('skills.source.install', { scanId: preview.scanId, skillIds: selected }, env.db, env.context) as { installed: Array<{ name: string }>; skipped: unknown[] };
+    assert.equal(installed.installed.length, 2);
+    assert.equal(installed.skipped.length, 0);
+    const library = await handleSkillsRequest('skills.list', {}, env.db, env.context) as { skills: Array<{ name: string }> };
+    assert.deepEqual(library.skills.map((item) => item.name).sort(), ['ponytail-audit', 'ponytail-review']);
+  } finally { env.cleanup(); }
+});
+
+test('ZIP preview supports many nested SKILL.md files and selected installation', async () => {
+  const env = setup();
+  try {
+    const zipPath = join(env.root, 'skills-bundle.zip');
+    writeFileSync(zipPath, makeStoredZip([
+      { name: 'MyAutSkills/skills/ponytail-audit/SKILL.md', content: sampleSkill().replace('sample-workflow', 'ponytail-audit') },
+      { name: 'MyAutSkills/skills/ponytail-review/SKILL.md', content: sampleSkill().replace('sample-workflow', 'ponytail-review') },
+      { name: 'MyAutSkills/README.md', content: '# Skill collection' },
+    ]));
+    const preview = await handleSkillsRequest('skills.source.scan.zip', { path: zipPath }, env.db, env.context) as { scanId: string; count: number; candidates: Array<{ id: string; name: string }> };
+    assert.equal(preview.count, 2);
+    const installed = await handleSkillsRequest('skills.source.install', { scanId: preview.scanId, skillIds: [preview.candidates[1]!.id] }, env.db, env.context) as { installed: Array<{ name: string }> };
+    assert.equal(installed.installed.length, 1);
+    assert.equal(installed.installed[0]?.name, preview.candidates[1]?.name);
+  } finally { env.cleanup(); }
+});
+
+test('GitHub repository, tree, blob, and raw SKILL.md URLs normalize to clone plus path', () => {
+  const parse = skillTestHelpers.parseGitSourceUrl;
+  const tree = parse('https://github.com/DietrichGebert/ponytail/tree/main/skills');
+  assert.equal(tree.cloneUrl, 'https://github.com/DietrichGebert/ponytail.git');
+  assert.equal(tree.branch, 'main');
+  assert.equal(tree.subPath, 'skills');
+  const blob = parse('https://github.com/DietrichGebert/ponytail/blob/main/skills/ponytail/SKILL.md');
+  assert.equal(blob.subPath, 'skills/ponytail');
+  const raw = parse('https://raw.githubusercontent.com/DietrichGebert/ponytail/main/skills/ponytail/SKILL.md');
+  assert.equal(raw.subPath, 'skills/ponytail');
+  const repoTree = parse('https://github.com/user/repo/tree/main');
+  assert.equal(repoTree.branch, 'main');
+  assert.equal(repoTree.subPath, undefined);
+});
+
+test('legacy single-skill update works with a repository subfolder source reference', async () => {
+  const env = setup();
+  try {
+    // Folder update exercises the same staged preview/update path without needing a network dependency.
+    const installed = await handleSkillsRequest('skills.install.folder', { path: env.source }, env.db, env.context) as { path: string };
+    writeFileSync(join(env.source, 'SKILL.md'), sampleSkill('Updated from staged update path.', '1.2.0'));
+    const updated = await handleSkillsRequest('skills.update', { name: 'sample-workflow' }, env.db, env.context) as { version: string; path: string };
+    assert.equal(updated.version, '1.2.0');
+    assert.notEqual(updated.path, installed.path);
+  } finally { env.cleanup(); }
+});

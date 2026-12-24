@@ -10,7 +10,8 @@ const MAX_SKILL_TOTAL_BYTES = 100 * 1024 * 1024;
 const MAX_SKILL_FILES = 3000;
 const MAX_ZIP_ENTRIES = 3000;
 const SAFE_REFERENCE_EXTENSIONS = new Set(['.md', '.mdx', '.txt', '.json', '.yaml', '.yml', '.toml', '.csv']);
-const IGNORED_FILES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini', '.git', 'node_modules', '.venv', '__pycache__']);
+const IGNORED_FILES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini', '.git', 'node_modules', '.venv', '__pycache__', 'dist', 'target', '.next']);
+const skillScanSessions = new Map();
 function isRecord(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -143,7 +144,7 @@ function findSkillRoot(root) {
         throw new Error('The package contains multiple skills. Import one skill folder at a time.');
     throw new Error('Could not find SKILL.md at the source root or within four nested folders.');
 }
-function copyTreeSafe(source, destination) {
+export function copyTreeSafe(source, destination) {
     let files = 0;
     let bytes = 0;
     const walk = (from, to) => {
@@ -186,7 +187,7 @@ function safeZipName(name) {
         throw new Error('ZIP contains path traversal entries.');
     return parts.join('/');
 }
-function extractZipSafely(zipPath, destination) {
+export function extractZipSafely(zipPath, destination) {
     const buffer = readFileSync(zipPath);
     if (buffer.length > 50 * 1024 * 1024)
         throw new Error('Skill ZIP exceeds the 50 MB compressed size limit.');
@@ -263,30 +264,98 @@ function extractZipSafely(zipPath, destination) {
         throw new Error('ZIP archive is empty.');
     return { files, bytes: totalBytes };
 }
-async function runGitClone(url, destination) {
+/** Accept a repository URL, GitHub tree/blob URL, or raw GitHub SKILL.md URL. */
+export function parseGitSourceUrl(input) {
+    const value = input.trim();
     const parsed = (() => { try {
-        return new URL(url);
+        return new URL(value);
     }
     catch {
         return null;
     } })();
-    const validHttps = parsed?.protocol === 'https:' && !parsed.username && !parsed.password && !parsed.search;
-    const validSsh = parsed?.protocol === 'ssh:' && !parsed.username.includes(' ') && !parsed.password;
-    const validScp = /^git@[A-Za-z0-9.-]+:[A-Za-z0-9_./-]+(?:\.git)?$/.test(url);
-    if (!validHttps && !validSsh && !validScp)
-        throw new Error('Git source must be an HTTPS or SSH repository URL (no embedded credentials).');
+    const scp = /^git@([A-Za-z0-9.-]+):([A-Za-z0-9_./-]+?)(?:\.git)?$/.exec(value);
+    if (scp)
+        return { cloneUrl: value.endsWith('.git') ? value : `${value}.git`, canonicalRef: value };
+    if (!parsed || !['https:', 'ssh:'].includes(parsed.protocol) || parsed.username && parsed.protocol === 'https:' || parsed.password || parsed.search || parsed.hash) {
+        throw new Error('Git source must be a public HTTPS or SSH repository URL without embedded credentials.');
+    }
+    const parts = parsed.pathname.split('/').filter(Boolean).map((part) => decodeURIComponent(part));
+    if (parsed.hostname.toLowerCase() === 'github.com' || parsed.hostname.toLowerCase() === 'www.github.com') {
+        if (parts.length < 2)
+            throw new Error('GitHub URL must include owner and repository.');
+        const owner = parts[0];
+        const repo = parts[1].replace(/\.git$/i, '');
+        const cloneUrl = `https://github.com/${owner}/${repo}.git`;
+        if (parts[2] === 'tree' || parts[2] === 'blob') {
+            if (parts.length < 4)
+                throw new Error('GitHub tree/blob URL must include a branch.');
+            const branch = parts[3];
+            const rest = parts.slice(4);
+            let subPath = rest.join('/');
+            if (parts[2] === 'blob' && /(?:^|\/)SKILL\.md$/i.test(subPath))
+                subPath = subPath.slice(0, subPath.lastIndexOf('/'));
+            if (parts[2] === 'blob' && !/(?:^|\/)SKILL\.md$/i.test(rest.at(-1) ?? ''))
+                throw new Error('GitHub blob URL must point to a SKILL.md file.');
+            return { cloneUrl, branch, subPath: subPath || undefined, canonicalRef: subPath ? `https://github.com/${owner}/${repo}/tree/${encodeURIComponent(branch)}/${subPath}` : `https://github.com/${owner}/${repo}` };
+        }
+        if (parts.length > 2)
+            throw new Error('Unsupported GitHub URL path. Use the repository, /tree/branch/folder, or /blob/branch/path/SKILL.md URL.');
+        return { cloneUrl, canonicalRef: cloneUrl };
+    }
+    if (parsed.hostname.toLowerCase() === 'raw.githubusercontent.com') {
+        if (parts.length < 5)
+            throw new Error('Raw GitHub URL must point to owner/repository/branch/path/SKILL.md.');
+        const [owner, repo, branch, ...rest] = parts;
+        if (!/(?:^|\/)SKILL\.md$/i.test(rest.at(-1) ?? ''))
+            throw new Error('Raw GitHub URL must point to a SKILL.md file.');
+        const path = rest.join('/');
+        const subPath = path.slice(0, path.lastIndexOf('/'));
+        const cloneUrl = `https://github.com/${owner}/${repo.replace(/\.git$/i, '')}.git`;
+        return { cloneUrl, branch, subPath: subPath || undefined, canonicalRef: subPath ? `https://github.com/${owner}/${repo}/tree/${encodeURIComponent(branch)}/${subPath}` : `https://github.com/${owner}/${repo}` };
+    }
+    if (parts.some((part) => part === '.' || part === '..'))
+        throw new Error('Git source path is invalid.');
+    return { cloneUrl: value, canonicalRef: value };
+}
+export async function runGitClone(url, destination, branch) {
+    const spec = parseGitSourceUrl(url);
+    const args = ['clone', '--depth', '1', '--single-branch'];
+    if (branch || spec.branch)
+        args.push('--branch', branch || spec.branch);
+    args.push('--', spec.cloneUrl, destination);
     await new Promise((resolvePromise, rejectPromise) => {
-        const child = spawn('git', ['clone', '--depth', '1', '--', url, destination], { stdio: ['ignore', 'ignore', 'pipe'], shell: false, windowsHide: true });
+        const child = spawn('git', args, { stdio: ['ignore', 'ignore', 'pipe'], shell: false, windowsHide: true });
         let stderr = '';
         child.stderr.setEncoding('utf8');
         child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-3000); });
-        const timer = setTimeout(() => { child.kill(); rejectPromise(new Error('Git clone timed out after 120 seconds.')); }, 120_000);
-        child.once('error', (error) => { clearTimeout(timer); rejectPromise(new Error(`Could not start Git: ${error.message}`)); });
+        const timer = setTimeout(() => { child.kill(); rejectPromise(new Error('Git clone timed out after 180 seconds.')); }, 180_000);
+        child.once('error', (error) => { clearTimeout(timer); rejectPromise(new Error(`Could not start Git: ${error.message}. Install Git for Windows and restart RelayDesk.`)); });
         child.once('exit', (code) => { clearTimeout(timer); if (code === 0)
             resolvePromise();
         else
             rejectPromise(new Error(`Git clone failed (${code}): ${stderr.slice(0, 1200)}`)); });
     });
+}
+export function discoverSkillDirectories(root, maxDepth = 12, maxCandidates = 300) {
+    const base = realpathSync(root);
+    const found = [];
+    const walk = (directory, depth) => {
+        if (depth > maxDepth || found.length >= maxCandidates)
+            return;
+        if (existsSync(join(directory, 'SKILL.md')) && lstatSync(join(directory, 'SKILL.md')).isFile()) {
+            found.push({ path: realpathSync(directory), relativePath: relative(base, directory).split(sep).join('/') || '.' });
+            return; // A skill is a package boundary; don't mistake nested reference examples for separate skills.
+        }
+        for (const entry of readdirSync(directory, { withFileTypes: true })) {
+            if (!entry.isDirectory() || entry.isSymbolicLink() || IGNORED_FILES.has(entry.name.toLowerCase()))
+                continue;
+            walk(join(directory, entry.name), depth + 1);
+            if (found.length >= maxCandidates)
+                return;
+        }
+    };
+    walk(base, 0);
+    return found;
 }
 function validateReferencePath(skillRoot, requested) {
     const relativeName = requested.replace(/\\/g, '/').trim();
@@ -328,6 +397,113 @@ export function executeSkillTool(db, name, args) {
         return { skillName: row.name, path: relative(skillRoot, target).replace(/\\/g, '/'), content: readFileSync(target, 'utf8') };
     }
     throw new Error(`Unknown skill tool: ${name}`);
+}
+function cleanExpiredSkillScans() {
+    const expiry = Date.now() - 30 * 60 * 1000;
+    for (const [id, scan] of skillScanSessions) {
+        if (scan.createdAt < expiry) {
+            rmSync(scan.stagingRoot, { recursive: true, force: true });
+            skillScanSessions.delete(id);
+        }
+    }
+}
+function scanSkillCandidates(root) {
+    const directories = discoverSkillDirectories(root);
+    if (directories.length >= 300)
+        throw new Error('This source contains too many skill packages (limit 300). Narrow the folder or repository path.');
+    const names = new Set();
+    return directories.map(({ path, relativePath }) => {
+        try {
+            const parsed = parseSkillMarkdown(readFileSync(join(path, 'SKILL.md'), 'utf8'));
+            const duplicate = names.has(parsed.name);
+            names.add(parsed.name);
+            return { id: createHash('sha256').update(relativePath).digest('hex').slice(0, 16), relativePath, name: parsed.name, description: parsed.description, license: parsed.license, version: parsed.metadata.version ?? 'unversioned', compatibility: parsed.compatibility, error: duplicate ? `Duplicate skill name "${parsed.name}" in this source.` : '' };
+        }
+        catch (error) {
+            return { id: createHash('sha256').update(relativePath).digest('hex').slice(0, 16), relativePath, name: basename(path), description: '', license: '', version: '', compatibility: '', error: error instanceof Error ? error.message : String(error) };
+        }
+    });
+}
+async function createSkillSourceScan(sourceType, sourceRef, context) {
+    cleanExpiredSkillScans();
+    const scanRoot = join(context.dataDir, 'skills', `.scan-${randomUUID()}`);
+    const contentRoot = join(scanRoot, 'content');
+    mkdirSync(contentRoot, { recursive: true });
+    let scanRef = sourceRef;
+    try {
+        let searchRoot = contentRoot;
+        if (sourceType === 'folder') {
+            if (!isAbsolute(sourceRef) || !existsSync(sourceRef) || !statSync(sourceRef).isDirectory())
+                throw new Error('Select an existing absolute folder path.');
+            copyTreeSafe(realpathSync(sourceRef), contentRoot);
+        }
+        else if (sourceType === 'zip') {
+            if (!isAbsolute(sourceRef) || !existsSync(sourceRef) || !statSync(sourceRef).isFile() || extname(sourceRef).toLowerCase() !== '.zip')
+                throw new Error('Select an existing .zip archive using its absolute path.');
+            extractZipSafely(sourceRef, contentRoot);
+        }
+        else {
+            const spec = parseGitSourceUrl(sourceRef);
+            scanRef = spec.canonicalRef;
+            await runGitClone(spec.cloneUrl, contentRoot, spec.branch);
+            if (spec.subPath) {
+                const scoped = resolve(contentRoot, spec.subPath);
+                if (!isInside(contentRoot, scoped) || !existsSync(scoped) || !statSync(scoped).isDirectory())
+                    throw new Error(`The GitHub folder path was not found in the repository: ${spec.subPath}`);
+                searchRoot = realpathSync(scoped);
+            }
+            // Remove Git internals from the scanned package tree and later copies.
+            rmSync(join(contentRoot, '.git'), { recursive: true, force: true });
+        }
+        const candidates = scanSkillCandidates(searchRoot);
+        if (!candidates.length)
+            throw new Error('No valid skill folders were found. A skill folder must contain a SKILL.md file with valid name and description metadata.');
+        const scanId = randomUUID();
+        skillScanSessions.set(scanId, { root: searchRoot, stagingRoot: scanRoot, sourceType, sourceRef: scanRef, candidates, createdAt: Date.now() });
+        return { scanId, sourceType, sourceRef: scanRef, count: candidates.length, validCount: candidates.filter((item) => !item.error).length, candidates };
+    }
+    catch (error) {
+        rmSync(scanRoot, { recursive: true, force: true });
+        throw error;
+    }
+}
+function installScannedSkill(candidate, scan, db, context, replaceName) {
+    const sourceDirectory = resolve(scan.root, candidate.relativePath === '.' ? '' : candidate.relativePath);
+    if (!isInside(scan.root, sourceDirectory) || !existsSync(sourceDirectory) || !statSync(sourceDirectory).isDirectory())
+        throw new Error('Selected skill folder is no longer available in the scan staging area.');
+    const parsed = parseSkillMarkdown(readFileSync(join(sourceDirectory, 'SKILL.md'), 'utf8'));
+    if (parsed.name !== candidate.name)
+        throw new Error('Skill metadata changed after preview. Scan the source again.');
+    const existing = db.prepare('SELECT id, path, enabled FROM skills WHERE name = ?').get(parsed.name);
+    if (existing && replaceName !== parsed.name)
+        throw new Error(`Skill "${parsed.name}" is already installed. Remove it or use Update before importing a replacement.`);
+    if (!existing && replaceName)
+        throw new Error(`Skill "${replaceName}" was not found for update.`);
+    const skillsRoot = join(context.dataDir, 'skills');
+    const destination = join(skillsRoot, `${parsed.name}-${randomUUID().slice(0, 8)}`);
+    copyTreeSafe(sourceDirectory, destination);
+    const checksum = sha256(join(destination, 'SKILL.md'));
+    const timestamp = nowIso();
+    const version = parsed.metadata.version ?? 'unversioned';
+    const id = existing?.id ?? randomUUID();
+    try {
+        if (existing) {
+            db.prepare(`UPDATE skills SET description = ?, compatibility = ?, license = ?, metadata_json = ?, allowed_tools = ?, path = ?, source_type = ?, source_ref = ?, checksum = ?, version = ?, updated_at = ? WHERE id = ?`)
+                .run(parsed.description, parsed.compatibility, parsed.license, JSON.stringify(parsed.metadata), parsed.allowedTools, destination, scan.sourceType, scan.sourceRef, checksum, version, timestamp, id);
+            rmSync(existing.path, { recursive: true, force: true });
+        }
+        else {
+            db.prepare(`INSERT INTO skills(id, name, description, compatibility, license, metadata_json, allowed_tools, path, source_type, source_ref, checksum, version, enabled, installed_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`)
+                .run(id, parsed.name, parsed.description, parsed.compatibility, parsed.license, JSON.stringify(parsed.metadata), parsed.allowedTools, destination, scan.sourceType, scan.sourceRef, checksum, version, timestamp, timestamp);
+        }
+    }
+    catch (error) {
+        rmSync(destination, { recursive: true, force: true });
+        throw error;
+    }
+    writeRuntimeLog(context.dataDir, 'info', existing ? 'skills.updated' : 'skills.installed', { skill: parsed.name, sourceType: scan.sourceType, checksum, files: readdirSync(destination).length });
+    return { id, name: parsed.name, description: parsed.description, sourceType: scan.sourceType, sourceRef: scan.sourceRef, checksum, version, enabled: existing ? Boolean(existing.enabled) : true, path: destination };
 }
 export async function handleSkillsRequest(method, params, db, context) {
     const input = isRecord(params) ? params : {};
@@ -463,15 +639,85 @@ export async function handleSkillsRequest(method, params, db, context) {
     };
     switch (method) {
         case 'skills.list': return { skills: list(), skillsDirectory: skillsRoot };
-        case 'skills.install.folder': return install('folder', asString(input.path, 4000));
-        case 'skills.install.zip': return install('zip', asString(input.path, 4000));
-        case 'skills.install.git': return install('git', asString(input.url, 2000));
+        case 'skills.source.scan.folder': return createSkillSourceScan('folder', asString(input.path, 4000), context);
+        case 'skills.source.scan.zip': return createSkillSourceScan('zip', asString(input.path, 4000), context);
+        case 'skills.source.scan.git': return createSkillSourceScan('git', asString(input.url, 2000), context);
+        case 'skills.source.cancel': {
+            const scanId = asString(input.scanId, 100);
+            const session = skillScanSessions.get(scanId);
+            if (session) {
+                rmSync(session.stagingRoot, { recursive: true, force: true });
+                skillScanSessions.delete(scanId);
+            }
+            return { cancelled: true };
+        }
+        case 'skills.source.install': {
+            const scanId = asString(input.scanId, 100);
+            const scan = skillScanSessions.get(scanId);
+            if (!scan)
+                throw new Error('Import preview expired. Scan the source again.');
+            const selectedNames = Array.isArray(input.skillIds) ? input.skillIds.filter((value) => typeof value === 'string').slice(0, 300) : [];
+            if (!selectedNames.length)
+                throw new Error('Select at least one valid skill to install.');
+            const selected = scan.candidates.filter((candidate) => selectedNames.includes(candidate.id) && !candidate.error);
+            if (!selected.length)
+                throw new Error('No selected skill is valid.');
+            const installed = [];
+            const skipped = [];
+            for (const candidate of selected) {
+                try {
+                    installed.push(installScannedSkill(candidate, scan, db, context));
+                }
+                catch (error) {
+                    skipped.push({ name: candidate.name, error: error instanceof Error ? error.message : String(error) });
+                }
+            }
+            rmSync(scan.stagingRoot, { recursive: true, force: true });
+            skillScanSessions.delete(scanId);
+            writeRuntimeLog(context.dataDir, 'info', 'skills.bulk-installed', { installed: installed.length, skipped: skipped.length, sourceType: scan.sourceType });
+            return { installed, skipped, totalSelected: selected.length };
+        }
+        case 'skills.install.folder':
+        case 'skills.install.zip':
+        case 'skills.install.git': {
+            const sourceType = method.endsWith('.folder') ? 'folder' : method.endsWith('.zip') ? 'zip' : 'git';
+            const sourceRef = sourceType === 'git' ? asString(input.url, 2000) : asString(input.path, 4000);
+            const preview = await createSkillSourceScan(sourceType, sourceRef, context);
+            const valid = preview.candidates.filter((candidate) => !candidate.error);
+            if (valid.length !== 1) {
+                const session = skillScanSessions.get(preview.scanId);
+                if (session) {
+                    rmSync(session.stagingRoot, { recursive: true, force: true });
+                    skillScanSessions.delete(preview.scanId);
+                }
+                throw new Error(`Found ${valid.length} valid skills. Use Scan & Preview to choose one or more skills before installing.`);
+            }
+            const scan = skillScanSessions.get(preview.scanId);
+            const result = installScannedSkill(scan.candidates.find((candidate) => candidate.id === valid[0].id), scan, db, context);
+            rmSync(scan.stagingRoot, { recursive: true, force: true });
+            skillScanSessions.delete(preview.scanId);
+            return result;
+        }
         case 'skills.update': {
             const name = asString(input.name, 64);
             const row = db.prepare('SELECT source_type AS sourceType, source_ref AS sourceRef FROM skills WHERE name = ?').get(name);
             if (!row)
                 throw new Error('Skill was not found.');
-            return install(row.sourceType, row.sourceRef, name);
+            const preview = await createSkillSourceScan(row.sourceType, row.sourceRef, context);
+            const scan = skillScanSessions.get(preview.scanId);
+            const candidate = scan.candidates.find((item) => item.name === name && !item.error);
+            if (!candidate) {
+                rmSync(scan.stagingRoot, { recursive: true, force: true });
+                skillScanSessions.delete(preview.scanId);
+                throw new Error(`The original source no longer contains the skill "${name}".`);
+            }
+            try {
+                return installScannedSkill(candidate, scan, db, context, name);
+            }
+            finally {
+                rmSync(scan.stagingRoot, { recursive: true, force: true });
+                skillScanSessions.delete(preview.scanId);
+            }
         }
         case 'skills.enable': {
             const name = asString(input.name, 64);
@@ -521,4 +767,4 @@ export async function handleSkillsRequest(method, params, db, context) {
         default: throw new Error(`Unknown skills method: ${method}`);
     }
 }
-export const skillTestHelpers = { parseSkillMarkdown, safeZipName, extractZipSafely, validateReferencePath };
+export const skillTestHelpers = { parseSkillMarkdown, safeZipName, extractZipSafely, validateReferencePath, discoverSkillDirectories, parseGitSourceUrl };

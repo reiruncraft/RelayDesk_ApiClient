@@ -62,7 +62,7 @@ test('workspace writes are mode-gated and back up existing files', () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('database migration 5 preserves agent history and adds MCP plus Skills tables', () => {
+test('database migration 6 preserves agent history and adds MCP, Skills, and Plugin tables', () => {
   const directory = mkdtempSync(join(tmpdir(), 'relaydesk-agent-db-'));
   try {
     const { db, context } = openRuntimeDatabase(directory);
@@ -74,9 +74,9 @@ test('database migration 5 preserves agent history and adds MCP plus Skills tabl
     const listed = handleRuntimeRequest('conversations.list', {}, db, context) as Array<{ mode: string }>;
     assert.equal(listed[0]?.mode, 'debug');
     const migration = db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number };
-    assert.equal(migration.version, 5);
-    const mcpTables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('mcp_servers', 'mcp_tools', 'mcp_events', 'skills') ORDER BY name").all() as Array<{ name: string }>
-    assert.deepEqual(mcpTables.map((item) => item.name), ['mcp_events', 'mcp_servers', 'mcp_tools', 'skills']);
+    assert.equal(migration.version, 6);
+    const mcpTables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('mcp_servers', 'mcp_tools', 'mcp_events', 'skills', 'plugins', 'plugin_versions') ORDER BY name").all() as Array<{ name: string }>
+    assert.deepEqual(mcpTables.map((item) => item.name), ['mcp_events', 'mcp_servers', 'mcp_tools', 'plugin_versions', 'plugins', 'skills']);
     db.close();
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

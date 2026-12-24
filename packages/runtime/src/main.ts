@@ -4,6 +4,7 @@ import { handleProviderRequest } from './provider.ts';
 import { handleAgentRequest } from './agent.ts';
 import { McpManager } from './mcp.ts';
 import { handleSkillsRequest } from './skills.ts';
+import { handlePluginsRequest } from './plugins.ts';
 import type { RuntimeContext } from './core.ts';
 import type { DatabaseSync } from 'node:sqlite';
 
@@ -64,6 +65,8 @@ async function dispatchLine(line: string): Promise<void> {
       result = await mcpManager!.handleRequest(request.method, request.params, db!, context!);
     } else if (request.method.startsWith('skills.')) {
       result = await handleSkillsRequest(request.method, request.params, db!, context!);
+    } else if (request.method.startsWith('plugins.')) {
+      result = await handlePluginsRequest(request.method, request.params, db!, context!);
     } else {
       result = handleRuntimeRequest(request.method, request.params, db!, context!);
     }
