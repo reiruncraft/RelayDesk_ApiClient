@@ -1,6 +1,6 @@
 # RelayDesk — Personal AI Agent Desktop Platform
 
-RelayDesk is a local-first Windows desktop workspace for multi-model AI and controlled local agent execution. This source milestone includes **Phase 0 (desktop foundation), Phase 1 (RelayRouter AI Chat Core), and Phase 2 (Single Agent)**. MCP, Skills, Plugins, advanced Workspace UI, and Multi-Agent remain later phases.
+RelayDesk is a local-first Windows desktop workspace for multi-model AI and controlled local agent execution. This source milestone includes **Phase 0 (desktop foundation), Phase 1 (RelayRouter AI Chat Core), Phase 2 (Single Agent), and Phase 3 (local MCP Runtime)**. Skills, Plugins, advanced Workspace UI, and Multi-Agent remain later phases.
 
 ## Phase 1 — AI Chat Core
 
@@ -26,6 +26,22 @@ RelayDesk is a local-first Windows desktop workspace for multi-model AI and cont
 ### Workspace tool safety
 
 Workspace root must be explicitly set in AI Agent before workspace tools are offered. Paths are relative to that root. Path traversal and symbolic links are blocked. `.git`, `node_modules`, `.relaydesk`, build output, environment files, and common credential files are excluded (directory exclusions are case-insensitive). Only an allowlist of text/code/document extensions can be read or written. Shell execution is deliberately not available in Phase 2.
+
+
+## Phase 3 — MCP Runtime
+
+- Local MCP `stdio` server manager: add, connect, disconnect, enable/disable, refresh, and remove.
+- Discover MCP tools, paginate tool lists, inspect input schemas, and refresh after tool-list-change notifications.
+- Support modern MCP protocol discovery (`2026-07-28`) with a legacy `initialize` fallback (`2025-11-25`).
+- New tools are disabled for Agent use by default. Agent-initiated MCP calls require one-time approval by default.
+- Manual tool tests require an explicit Run once action and are blocked for disabled tools.
+- Import Claude Desktop `mcpServers` configuration with a preview. Environment secret values are excluded from preview and must be re-entered.
+- MCP environment secrets are stored in Windows Credential Manager. Server metadata, discovered tools, status, and bounded audit events are stored in SQLite.
+- Unexpected MCP process exit marks the server as errored and removes the stale connection.
+
+### Phase 3 scope limits
+
+Phase 3 implements local stdio transport and MCP tools. Remote Streamable HTTP, resources, prompts, sampling, roots, elicitation, and MCP OAuth flows are not included yet. An MCP server runs as a local child process with the permissions of the current Windows user; connect only trusted servers.
 
 ## Stack
 
@@ -116,4 +132,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 
 ## Verification boundaries
 
-See [`docs/PHASE-2-REPORT.md`](docs/PHASE-2-REPORT.md) for the exact tests run in the delivery environment. The runtime test suite can run without making live RelayRouter requests by using a mocked SSE endpoint. Native Tauri compilation, Windows Credential Manager round-trip, real live API billing, and full Windows installer testing must be verified on a Windows development machine.
+See [`docs/PHASE-3-REPORT.md`](docs/PHASE-3-REPORT.md), [`docs/UPGRADE-FROM-PHASE-2.md`](docs/UPGRADE-FROM-PHASE-2.md), and [`docs/MCP-WINDOWS-SETUP.md`](docs/MCP-WINDOWS-SETUP.md) for implementation details, upgrade steps, Windows server setup, and verification boundaries. The runtime test suite can run without making live RelayRouter requests by using a mocked SSE endpoint. Native Tauri compilation, Windows Credential Manager round-trip, real live API billing, and full Windows installer testing must be verified on a Windows development machine.

@@ -30,6 +30,19 @@ fn saved_api_key() -> Option<String> {
     credential_entry().ok()?.get_password().ok()
 }
 
+const MCP_KEYRING_SERVICE: &str = "com.personalagent.relaydesk.mcp";
+
+fn mcp_credential_entry(server_id: &str, key: &str) -> Result<keyring::Entry, String> {
+    if server_id.is_empty() || server_id.len() > 100 || !server_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("Invalid MCP server identifier".to_string());
+    }
+    if key.is_empty() || key.len() > 128 || !key.chars().enumerate().all(|(i, c)| if i == 0 { c == '_' || c.is_ascii_alphabetic() } else { c == '_' || c.is_ascii_alphanumeric() }) {
+        return Err("Invalid environment variable name".to_string());
+    }
+    keyring::Entry::new(MCP_KEYRING_SERVICE, &format!("{server_id}:{key}"))
+        .map_err(|error| format!("Could not access the MCP credential store: {error}"))
+}
+
 static REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
 struct RuntimeProcess {
@@ -256,6 +269,79 @@ fn agent_cancel(state: State<'_, RuntimeState>, run_id: String) -> Result<(), St
 }
 
 #[tauri::command]
+fn runtime_notify(
+    state: State<'_, RuntimeState>,
+    method: String,
+    params: Option<Value>,
+) -> Result<(), String> {
+    if method.is_empty() || method.len() > 100 || !method.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-') {
+        return Err("Invalid runtime notification method".to_string());
+    }
+    let id = REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    let request = json!({ "id": id, "method": method, "params": params.unwrap_or_else(|| json!({})) });
+    let mut guard = state.input.lock().map_err(|_| "Runtime input lock is poisoned".to_string())?;
+    let input = guard.as_mut().ok_or("Local runtime stdin is closed")?;
+    serde_json::to_writer(&mut *input, &request).map_err(|error| format!("Could not encode runtime notification: {error}"))?;
+    input.write_all(b"\n").and_then(|_| input.flush()).map_err(|error| format!("Could not send runtime notification: {error}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn mcp_secret_save(server_id: String, key: String, value: String) -> Result<(), String> {
+    if value.is_empty() || value.len() > 16_384 {
+        return Err("MCP environment secret must contain 1 to 16,384 characters".to_string());
+    }
+    mcp_credential_entry(&server_id, &key)?.set_password(&value)
+        .map_err(|error| format!("Could not save MCP environment secret: {error}"))
+}
+
+#[tauri::command]
+fn mcp_secret_delete(server_id: String, key: String) -> Result<(), String> {
+    let entry = mcp_credential_entry(&server_id, &key)?;
+    let _ = entry.delete_credential();
+    Ok(())
+}
+
+#[tauri::command]
+fn mcp_secret_status(server_id: String, key: String) -> bool {
+    mcp_credential_entry(&server_id, &key).ok().and_then(|entry| entry.get_password().ok()).is_some()
+}
+
+#[tauri::command]
+fn mcp_server_connect(state: State<'_, RuntimeState>, server_id: String) -> Result<Value, String> {
+    let mut runtime = state.process.lock().map_err(|_| "Runtime lock is poisoned".to_string())?;
+    let env_keys = runtime.request("mcp.server.env_keys", json!({ "serverId": server_id }))?;
+    let keys = env_keys.as_array().ok_or("MCP server environment key list is invalid")?;
+    let mut env_values = serde_json::Map::new();
+    let mut missing = Vec::new();
+    for item in keys {
+        let key = item.as_str().ok_or("MCP environment key is invalid")?;
+        match mcp_credential_entry(&server_id, key)?.get_password() {
+            Ok(value) => { env_values.insert(key.to_string(), Value::String(value)); }
+            Err(_) => missing.push(key.to_string()),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!("Missing MCP environment secrets: {}. Add these values in the MCP server settings before connecting.", missing.join(", ")));
+    }
+    runtime.request("mcp.server.connect", json!({ "serverId": server_id, "envValues": env_values }))
+}
+
+#[tauri::command]
+fn mcp_server_delete(state: State<'_, RuntimeState>, server_id: String) -> Result<Value, String> {
+    let mut runtime = state.process.lock().map_err(|_| "Runtime lock is poisoned".to_string())?;
+    let env_keys = runtime.request("mcp.server.env_keys", json!({ "serverId": server_id }))?;
+    if let Some(keys) = env_keys.as_array() {
+        for item in keys {
+            if let Some(key) = item.as_str() {
+                if let Ok(entry) = mcp_credential_entry(&server_id, key) { let _ = entry.delete_credential(); }
+            }
+        }
+    }
+    runtime.request("mcp.server.delete", json!({ "serverId": server_id }))
+}
+
+#[tauri::command]
 fn provider_credential_status() -> bool {
     saved_api_key().is_some()
 }
@@ -296,7 +382,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             runtime_request,
             runtime_stream_request,
+            runtime_notify,
             agent_cancel,
+            mcp_secret_save,
+            mcp_secret_delete,
+            mcp_secret_status,
+            mcp_server_connect,
+            mcp_server_delete,
             provider_credential_status,
             provider_save_api_key,
             provider_delete_api_key

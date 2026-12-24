@@ -1,1 +1,1 @@
-Compiled Node runtime assets are generated here by scripts/prepare-runtime.ps1. The runtime includes main.js, core.js, provider.js, and agent.js plus the bundled Node.js executable. Do not edit generated files directly.
+Compiled Node runtime resources for RelayDesk 0.4.0. Run npm run prepare:runtime to regenerate these files from packages/runtime/src. The MCP manager is included as mcp.js.

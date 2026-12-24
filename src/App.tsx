@@ -5,7 +5,7 @@ import {
   CircleHelp, Command, Cpu, Database, Eye, EyeOff, FileCode2, FolderKanban,
   KeyRound, LayoutDashboard, LockKeyhole, Menu, MessageSquareText, Monitor,
   MoreHorizontal, Network, Package, Plug, Plus, RefreshCw, Send, Settings2,
-  ShieldCheck, Sparkles, Sun, Trash2, Workflow, X,
+  ShieldCheck, Sparkles, Sun, Trash2, Workflow, X, Power, Wrench, FileJson, AlertTriangle,
 } from 'lucide-react';
 
 type NavId = 'chat' | 'overview' | 'workspace' | 'agents' | 'mcp' | 'skills' | 'extensions' | 'settings';
@@ -37,6 +37,11 @@ type StoredMessage = { id: string; conversationId: string; role: 'system' | 'use
 type Conversation = { id: string; title: string; modelId: string; mode?: string; contextSummary?: string; createdAt: string; updatedAt: string };
 type ProviderModel = { id: string; ownedBy: string | null; created: number | null };
 type RuntimeEvent = { id: number; type: string; summary: string; createdAt: string };
+type McpServerItem = { id: string; name: string; command: string; args: string[]; cwd: string | null; envKeys: string[]; enabled: boolean; status: string; protocolVersion?: string | null; serverInfo?: { name?: string; version?: string } | null; lastError?: string | null };
+type McpToolItem = { id: string; serverId: string; serverName: string; functionName: string; name: string; title: string | null; description: string; inputSchema: Record<string, unknown>; enabled: boolean; approvalRequired: boolean };
+type McpEventItem = { id: number; serverId: string | null; type: string; summary: string; createdAt: string };
+type McpPreview = { path: string; fileName: string; totalEntries: number; importableCount: number; secretsExcluded: boolean; servers: Array<{ name: string; command: string; args: string[]; cwd: string; envKeys: string[]; needsSecretSetup: boolean }> };
+type McpApprovalPrompt = { approvalId: string; serverId: string; serverName: string; toolName: string; arguments: Record<string, unknown> };
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark', accentColor: '#a78bfa', reduceMotion: false,
@@ -174,7 +179,7 @@ export default function App() {
       case 'agents':
         return <AgentRunsPage onOpenChat={() => setActivePage('chat')} />;
       case 'mcp':
-        return <ComingSoonPage icon={Network} title="MCP servers" eyebrow="PHASE 3" description="Connect local tools through managed MCP processes. Each server will have explicit capabilities, permissions, connection status, and logs." features={['Local stdio server lifecycle', 'Tool discovery and per-tool permissions', 'Claude Desktop configuration import']} />;
+        return <McpPage onToast={setToast} />;
       case 'skills':
         return <ComingSoonPage icon={Sparkles} title="Skills library" eyebrow="PHASE 4" description="Install reusable workflows from folders, ZIP files, and Git repositories. Skills are loaded only when relevant to the task." features={['SKILL.md metadata discovery', 'Enable, disable, update, and inspect', 'Dependency and permission checks']} />;
       case 'extensions':
@@ -241,13 +246,13 @@ export default function App() {
             <div className={`runtime-pill ${runtimeState}`}><span className="status-dot" />{runtimeState === 'ready' ? 'Runtime ready' : runtimeState === 'checking' ? 'Connecting' : 'Runtime offline'}</div>
             <button className="icon-button" onClick={() => void refreshRuntime()} disabled={busy} aria-label="Refresh status" title="Refresh status"><RefreshCw size={16} className={busy ? 'spin' : ''} /></button>
             <div className="topbar-divider" />
-            <button className="help-button" onClick={() => setToast('RelayDesk v0.3.0 · See docs/PHASE-2-REPORT.md')}><CircleHelp size={16} /><span>Help</span></button>
+            <button className="help-button" onClick={() => setToast('RelayDesk v0.4.0 · See docs/PHASE-3-REPORT.md')}><CircleHelp size={16} /><span>Help</span></button>
           </div>
         </header>
 
         <div className="page-wrap">
           <div className="page-content">{pageContent}</div>
-          <footer className="app-footer"><span>RELAYDESK <b>·</b> v0.3.0 SINGLE AGENT</span><span><LockKeyhole size={12} /> LOCAL-FIRST BY DEFAULT</span></footer>
+          <footer className="app-footer"><span>RELAYDESK <b>·</b> v0.4.0 MCP RUNTIME</span><span><LockKeyhole size={12} /> LOCAL-FIRST BY DEFAULT</span></footer>
         </div>
       </main>
 
@@ -284,7 +289,7 @@ function OverviewPage({ health, systemInfo, events, lastChecked, onRefresh, busy
 
       <div className="dashboard-grid">
         <section className="panel roadmap-panel">
-          <div className="panel-heading"><div><div className="section-kicker">BUILD PLAN</div><h3>What comes next</h3></div><span className="mini-chip">PHASE 2 / 8</span></div>
+          <div className="panel-heading"><div><div className="section-kicker">BUILD PLAN</div><h3>What comes next</h3></div><span className="mini-chip">PHASE 3 / 8</span></div>
           <div className="roadmap-list">
             <RoadmapRow icon={Monitor} title="Desktop foundation" detail="App shell, local runtime, SQLite, settings, logs" status="complete" />
             <RoadmapRow icon={MessageSquareText} title="AI chat core" detail="RelayRouter, model discovery, streaming conversations" status="complete" />
@@ -357,6 +362,7 @@ function ChatPage({ settings, apiConfigured, onOpenSettings, onSaveDefaultModel,
   const [contextInfo, setContextInfo] = useState<ContextInfo | null>(null);
   const [lastPrompt, setLastPrompt] = useState('');
   const [canRetry, setCanRetry] = useState(false);
+  const [pendingMcpApproval, setPendingMcpApproval] = useState<McpApprovalPrompt | null>(null);
   const cancelledByUser = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -489,7 +495,17 @@ function ChatPage({ settings, apiConfigured, onOpenSettings, onSaveDefaultModel,
         } else if (event.event === 'tool.finished') {
           const summary = String(data.summary ?? 'Tool completed.');
           setActivities((current) => [...current, { id: crypto.randomUUID(), type: 'result', label: summary, detail: JSON.stringify(data.result ?? {}).slice(0, 1200), ok: Boolean(data.ok) }]);
+        } else if (event.event === 'mcp.approval.requested') {
+          setPendingMcpApproval({
+            approvalId: String(data.approvalId ?? ''),
+            serverId: String(data.serverId ?? ''),
+            serverName: String(data.serverName ?? 'MCP server'),
+            toolName: String(data.toolName ?? 'tool'),
+            arguments: (data.arguments && typeof data.arguments === 'object' ? data.arguments : {}) as Record<string, unknown>,
+          });
+          setActivities((current) => [...current, { id: crypto.randomUUID(), type: 'tool', label: `Approval required: ${String(data.serverName ?? 'MCP')}.${String(data.toolName ?? '')}`, detail: JSON.stringify(data.arguments ?? {}) }]);
         } else if (event.event === 'run.failed' || event.event === 'run.cancelled') {
+          setPendingMcpApproval(null);
           setChatError(String(data.error ?? event.error ?? (event.event === 'run.cancelled' ? 'Agent stopped.' : 'Agent failed.')));
           setCanRetry(event.event === 'run.failed');
         }
@@ -510,7 +526,7 @@ function ChatPage({ settings, apiConfigured, onOpenSettings, onSaveDefaultModel,
       setChatError(message);
       setCanRetry(!cancelledByUser.current);
       setMessages((current) => current.filter((item) => item.id !== 'agent-streaming-assistant'));
-    } finally { setSending(false); setActiveRunId(''); }
+    } finally { setSending(false); setActiveRunId(''); setPendingMcpApproval(null); }
   };
 
   const sendMessage = async () => {
@@ -518,6 +534,14 @@ function ChatPage({ settings, apiConfigured, onOpenSettings, onSaveDefaultModel,
     if (!content) return;
     setPrompt('');
     await runAgent(content, true);
+  };
+
+  const resolveMcpApproval = async (approved: boolean) => {
+    if (!pendingMcpApproval) return;
+    const approvalId = pendingMcpApproval.approvalId;
+    setPendingMcpApproval(null);
+    try { await invoke('runtime_notify', { method: 'mcp.approval.resolve', params: { approvalId, approved } }); }
+    catch (error) { setChatError(error instanceof Error ? error.message : String(error)); }
   };
 
   const stopAgent = async () => {
@@ -536,8 +560,8 @@ function ChatPage({ settings, apiConfigured, onOpenSettings, onSaveDefaultModel,
   };
 
   return <div className="chat-page">
-    <div className="eyebrow">PHASE 2 · SINGLE AGENT <span className="eyebrow-line" /></div>
-    <div className="chat-heading"><div><h1>AI Agent</h1><p className="page-lede">A bounded, observable agent loop with separate work modes and workspace-scoped tools.</p></div><button className="button button-quiet" onClick={() => void createConversation()}><Plus size={14} /> New chat</button></div>
+    <div className="eyebrow">PHASE 3 · SINGLE AGENT + MCP <span className="eyebrow-line" /></div>
+    <div className="chat-heading"><div><h1>AI Agent</h1><p className="page-lede">A bounded agent loop with workspace tools and approved local MCP capabilities.</p></div><button className="button button-quiet" onClick={() => void createConversation()}><Plus size={14} /> New chat</button></div>
     {!apiConfigured && <div className="chat-setup-banner"><div className="setup-banner-icon"><KeyRound size={19} /></div><div><strong>Connect RelayRouter to start</strong><span>Your API key is stored in Windows Credential Manager.</span></div><button className="button button-primary" onClick={onOpenSettings}>Configure provider <ArrowRight size={14} /></button></div>}
     <div className="agent-controls panel">
       <div className="agent-control-group"><label htmlFor="agent-mode">WORK MODE</label><select id="agent-mode" value={mode} onChange={(event) => void changeMode(event.target.value as AgentMode)} disabled={sending}><option value="ask">Ask</option><option value="plan">Plan</option><option value="code">Code</option><option value="agent">Agent</option><option value="debug">Debug</option></select><span>{modeDescription[mode]}</span></div>
@@ -547,14 +571,228 @@ function ChatPage({ settings, apiConfigured, onOpenSettings, onSaveDefaultModel,
       <aside className="conversation-rail"><div className="conversation-rail-title"><span>HISTORY</span><span>{conversations.length}</span></div>{conversations.map((conversation) => <button key={conversation.id} className={`conversation-item ${activeConversationId === conversation.id ? 'active' : ''}`} onClick={() => void selectConversation(conversation.id)}><MessageSquareText size={14} /><span>{conversation.title}</span></button>)}</aside>
       <section className="chat-panel">
         <div className="chat-toolbar"><div className="chat-toolbar-label"><span className="status-dot" />{apiConfigured ? `AGENT · ${mode.toUpperCase()}` : 'PROVIDER NOT CONFIGURED'}</div><div className="model-picker-wrap"><input className="model-search" value={modelSearch} onChange={(event) => setModelSearch(event.target.value)} placeholder="Filter models…" aria-label="Filter models" /><select aria-label="Select model" value={model} onChange={(event) => { setModel(event.target.value); void onSaveDefaultModel(event.target.value); }} disabled={!apiConfigured || models.length === 0 || sending}><option value="">Select model</option>{model && !filteredModels.some((item) => item.id === model) && <option value={model}>{model}</option>}{filteredModels.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}</select><button className="icon-button small" onClick={() => void loadModels()} disabled={!apiConfigured || loadingModels || sending} title="Refresh models"><RefreshCw size={14} className={loadingModels ? 'spin' : ''} /></button></div></div>
-        {contextInfo && <div className="context-inspector"><span><Database size={12} /> {contextInfo.includedMessages} messages</span><span>~{contextInfo.estimatedTokens.toLocaleString()} tokens</span><span>{contextInfo.availableTools.length} workspace tools</span>{contextInfo.workspaceRoot && <code>{contextInfo.workspaceRoot}</code>}</div>}
+        {contextInfo && <div className="context-inspector"><span><Database size={12} /> {contextInfo.includedMessages} messages</span><span>~{contextInfo.estimatedTokens.toLocaleString()} tokens</span><span>{contextInfo.availableTools.length} tools available</span>{contextInfo.workspaceRoot && <code>{contextInfo.workspaceRoot}</code>}</div>}
         <div className="chat-messages" ref={scrollRef}>
           {loading ? <div className="chat-empty"><RefreshCw className="spin" size={21} /><strong>Loading conversations…</strong></div> : messages.length === 0 ? <div className="chat-empty"><div className="chat-empty-mark"><Bot size={23} /></div><strong>What should the agent work on?</strong><span>Choose a mode and model. Code and Agent modes can create or update text files in the active workspace.</span>{!apiConfigured && <button className="text-action" onClick={onOpenSettings}>Set up your API key <ArrowRight size={13} /></button>}</div> : messages.map((item) => <div className={`message-row ${item.role}`} key={item.id}><div className="message-avatar">{item.role === 'assistant' ? <Sparkles size={15} /> : 'U'}</div><div className="message-content"><div className="message-meta"><strong>{item.role === 'assistant' ? 'RelayDesk' : 'You'}</strong><span>{item.modelId || (item.role === 'user' ? 'USER' : '')}</span></div><div className="message-text">{item.content || (item.id === 'agent-streaming-assistant' ? <span className="stream-cursor" /> : '')}</div></div></div>)}
           {activities.length > 0 && <div className="agent-activity-panel"><div className="agent-activity-title"><Activity size={13} /> AGENT ACTIVITY <span>{activities.length} EVENTS</span></div>{activities.map((activity) => <div className={`agent-activity-row ${activity.ok === false ? 'failed' : ''}`} key={activity.id}><span className="agent-activity-marker" /> <div><strong>{activity.label}</strong><code>{activity.detail}</code></div></div>)}</div>}
         </div>
+        {pendingMcpApproval && <section className="mcp-approval-card"><div className="mcp-approval-heading"><AlertTriangle size={17} /><div><strong>External tool approval required</strong><span>{pendingMcpApproval.serverName} · {pendingMcpApproval.toolName}</span></div></div><pre>{JSON.stringify(pendingMcpApproval.arguments, null, 2)}</pre><p>This call will run in a separate local MCP process. Review the arguments before approving.</p><div className="mcp-approval-actions"><button className="button button-danger" onClick={() => void resolveMcpApproval(false)}>Deny</button><button className="button button-primary" onClick={() => void resolveMcpApproval(true)}><ShieldCheck size={14} /> Approve this call once</button></div></section>}
         {chatError && <div className="chat-error"><span>{chatError}</span>{canRetry && !sending && <button className="button button-quiet" onClick={() => void runAgent(lastPrompt, false)}>Retry</button>}<button onClick={() => setChatError('')} aria-label="Dismiss error"><X size={14} /></button></div>}
         <div className="chat-composer"><textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder={apiConfigured ? 'Describe the task for your agent… (Enter to send, Shift + Enter for newline)' : 'Configure a RelayRouter API key to start…'} disabled={!apiConfigured || sending} rows={2} /><div className="composer-footer"><span><LockKeyhole size={12} /> {mode === 'code' || mode === 'agent' ? 'Workspace writes are backed up' : 'Read-only workspace access'}</span>{sending ? <button className="button button-danger" onClick={() => void stopAgent()}><X size={14} /> Stop agent</button> : <button className="button button-primary" onClick={() => void sendMessage()} disabled={!prompt.trim() || !apiConfigured || !model}><Send size={14} /> Run agent</button>}</div></div>
       </section>
+    </div>
+  </div>;
+}
+
+function McpPage({ onToast }: { onToast: (message: string) => void }) {
+  const [servers, setServers] = useState<McpServerItem[]>([]);
+  const [tools, setTools] = useState<McpToolItem[]>([]);
+  const [events, setEvents] = useState<McpEventItem[]>([]);
+  const [selectedServerId, setSelectedServerId] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState('');
+  const [error, setError] = useState('');
+  const [name, setName] = useState('');
+  const [command, setCommand] = useState('node');
+  const [argsJson, setArgsJson] = useState('[]');
+  const [cwd, setCwd] = useState('');
+  const [envKeysText, setEnvKeysText] = useState('');
+  const [secretInputs, setSecretInputs] = useState<Record<string, string>>({});
+  const [secretStatus, setSecretStatus] = useState<Record<string, boolean>>({});
+  const [configPath, setConfigPath] = useState('');
+  const [preview, setPreview] = useState<McpPreview | null>(null);
+  const [toolArgs, setToolArgs] = useState<Record<string, string>>({});
+  const [toolResults, setToolResults] = useState<Record<string, string>>({});
+  const [expandedTool, setExpandedTool] = useState('');
+
+  const selectedServer = servers.find((server) => server.id === selectedServerId) ?? null;
+  const selectedTools = tools.filter((tool) => tool.serverId === selectedServerId);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [nextServers, nextTools, nextEvents] = await Promise.all([
+        runtimeRequest<McpServerItem[]>('mcp.servers.list'),
+        runtimeRequest<McpToolItem[]>('mcp.tools.list'),
+        runtimeRequest<McpEventItem[]>('mcp.events.list', { limit: 40 }),
+      ]);
+      setServers(nextServers);
+      setTools(nextTools);
+      setEvents(nextEvents);
+      if (selectedServerId && !nextServers.some((server) => server.id === selectedServerId)) setSelectedServerId('');
+      if (!selectedServerId && nextServers.length) setSelectedServerId(nextServers[0]!.id);
+      setError('');
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setLoading(false); }
+  }, [selectedServerId]);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    let active = true;
+    const check = async () => {
+      if (!selectedServer) { setSecretStatus({}); return; }
+      const entries = await Promise.all(selectedServer.envKeys.map(async (key) => [key, await invoke<boolean>('mcp_secret_status', { serverId: selectedServer.id, key })] as const));
+      if (active) setSecretStatus(Object.fromEntries(entries));
+    };
+    void check().catch((reason) => active && setError(reason instanceof Error ? reason.message : String(reason)));
+    return () => { active = false; };
+  }, [selectedServerId, servers]);
+
+  const createServer = async () => {
+    setBusyId('create'); setError('');
+    try {
+      const parsedArgs: unknown = JSON.parse(argsJson || '[]');
+      if (!Array.isArray(parsedArgs) || parsedArgs.some((item) => typeof item !== 'string')) throw new Error('Arguments must be a JSON array of strings.');
+      const envKeys = [...new Set(envKeysText.split(/[\n,;]/).map((item) => item.trim()).filter(Boolean))];
+      const created = await runtimeRequest<McpServerItem>('mcp.server.create', { name, command, args: parsedArgs, cwd: cwd.trim(), envKeys });
+      setSelectedServerId(created.id); setName(''); setArgsJson('[]'); setCwd(''); setEnvKeysText('');
+      setSecretInputs({});
+      await refresh();
+      setSelectedServerId(created.id);
+      onToast(`Added MCP server: ${created.name}`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+
+  const saveSecret = async (key: string) => {
+    if (!selectedServer) return;
+    const value = secretInputs[key] ?? '';
+    if (!value.trim()) { setError(`Enter a value for ${key} first.`); return; }
+    setBusyId(`secret:${key}`); setError('');
+    try {
+      await invoke('mcp_secret_save', { serverId: selectedServer.id, key, value });
+      setSecretInputs((current) => ({ ...current, [key]: '' }));
+      setSecretStatus((current) => ({ ...current, [key]: true }));
+      onToast(`${key} saved in Windows Credential Manager.`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+
+  const removeSecret = async (key: string) => {
+    if (!selectedServer) return;
+    try { await invoke('mcp_secret_delete', { serverId: selectedServer.id, key }); setSecretStatus((current) => ({ ...current, [key]: false })); onToast(`${key} removed.`); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+  };
+
+  const connectServer = async (server: McpServerItem) => {
+    setBusyId(server.id); setError('');
+    try {
+      const result = await invoke<{ status: string; toolsCount: number; protocolVersion: string }>('mcp_server_connect', { serverId: server.id });
+      await refresh();
+      onToast(`Connected ${server.name}. Discovered ${result.toolsCount} tools (${result.protocolVersion}).`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); await refresh(); }
+    finally { setBusyId(''); }
+  };
+
+  const disconnectServer = async (server: McpServerItem) => {
+    setBusyId(server.id);
+    try { await runtimeRequest('mcp.server.disconnect', { serverId: server.id }); await refresh(); onToast(`${server.name} disconnected.`); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+
+  const toggleServer = async (server: McpServerItem) => {
+    setBusyId(server.id);
+    try { await runtimeRequest('mcp.server.enable', { serverId: server.id, enabled: !server.enabled }); await refresh(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+
+  const deleteServer = async (server: McpServerItem) => {
+    if (!window.confirm(`Remove ${server.name} and its saved environment secrets?`)) return;
+    setBusyId(server.id);
+    try { await invoke('mcp_server_delete', { serverId: server.id }); await refresh(); onToast(`${server.name} removed.`); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+
+  const refreshTools = async (server: McpServerItem) => {
+    setBusyId(server.id);
+    try { await runtimeRequest('mcp.server.refresh', { serverId: server.id }); await refresh(); onToast(`Tools refreshed for ${server.name}.`); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+
+  const setPermission = async (tool: McpToolItem, patch: { enabled?: boolean; approvalRequired?: boolean }) => {
+    try { await runtimeRequest('mcp.tool.permission', { serverId: tool.serverId, toolName: tool.name, ...patch }); await refresh(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+  };
+
+  const runManualTool = async (tool: McpToolItem) => {
+    setBusyId(`tool:${tool.id}`); setError('');
+    try {
+      const args = JSON.parse(toolArgs[tool.id] || '{}');
+      if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Tool arguments must be a JSON object.');
+      const result = await runtimeRequest<unknown>('mcp.tool.call', { serverId: tool.serverId, toolName: tool.name, arguments: args, confirmed: true });
+      setToolResults((current) => ({ ...current, [tool.id]: JSON.stringify(result, null, 2).slice(0, 8000) }));
+    } catch (reason) { setToolResults((current) => ({ ...current, [tool.id]: reason instanceof Error ? reason.message : String(reason) })); }
+    finally { setBusyId(''); }
+  };
+
+  const previewClaude = async () => {
+    setBusyId('claude-preview'); setError('');
+    try { const result = await runtimeRequest<McpPreview>('mcp.claude.preview', { path: configPath.trim() }); setPreview(result); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); setPreview(null); }
+    finally { setBusyId(''); }
+  };
+
+  const applyClaude = async () => {
+    if (!preview) return;
+    setBusyId('claude-apply'); setError('');
+    try {
+      const result = await runtimeRequest<{ imported: number }>('mcp.claude.apply', { servers: preview.servers });
+      setPreview(null); await refresh(); onToast(`Imported ${result.imported} MCP server configurations. Re-enter any required environment secrets before connecting.`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusyId(''); }
+  };
+
+  return <div className="mcp-page">
+    <div className="eyebrow">PHASE 3 · LOCAL TOOL CONNECTIVITY <span className="eyebrow-line" /></div>
+    <div className="chat-heading"><div><h1>MCP servers</h1><p className="page-lede">Connect local tool providers, inspect capabilities, and decide which tools your Agent may use.</p></div><button className="button button-quiet" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh</button></div>
+    <section className="mcp-summary-grid"><div className="panel mcp-summary-card"><span>CONFIGURED SERVERS</span><strong>{servers.length}</strong><small>Local stdio processes</small></div><div className="panel mcp-summary-card"><span>CONNECTED</span><strong>{servers.filter((server) => server.status === 'connected').length}</strong><small>Ready for tool discovery</small></div><div className="panel mcp-summary-card"><span>AVAILABLE TO AGENT</span><strong>{tools.filter((tool) => tool.enabled && servers.some((server) => server.id === tool.serverId && server.enabled && server.status === 'connected')).length}</strong><small>Connected tools enabled for Agent</small></div></section>
+    {error && <div className="chat-error"><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error"><X size={14} /></button></div>}
+    <div className="mcp-layout">
+      <div className="mcp-main-column">
+        <section className="panel mcp-form-panel">
+          <div className="panel-heading"><div><div className="section-kicker">ADD A LOCAL SERVER</div><h3>New MCP connection</h3></div><span className="mini-chip">STDIO</span></div>
+          <div className="mcp-form-grid">
+            <label>Display name<input className="form-input" value={name} onChange={(event) => setName(event.target.value)} placeholder="Blender tools" /></label>
+            <label>Command<input className="form-input" value={command} onChange={(event) => setCommand(event.target.value)} placeholder="node" /></label>
+            <label className="mcp-wide">Arguments (JSON array)<textarea className="form-input mcp-textarea" value={argsJson} onChange={(event) => setArgsJson(event.target.value)} rows={3} spellCheck={false} placeholder='["C:\\path\\to\\server.js"]' /></label>
+            <label className="mcp-wide">Working directory (optional)<input className="form-input" value={cwd} onChange={(event) => setCwd(event.target.value)} placeholder="D:\\Development\\MyProject" /></label>
+            <label className="mcp-wide">Environment variable names (comma separated)<input className="form-input" value={envKeysText} onChange={(event) => setEnvKeysText(event.target.value)} placeholder="BLENDER_API_TOKEN, API_KEY" /><small>Values are entered after adding the server and saved to Windows Credential Manager.</small></label>
+          </div>
+          <div className="mcp-form-footer"><span><ShieldCheck size={13} /> Shell execution is disabled. Configure an executable and argument list.</span><button className="button button-primary" onClick={() => void createServer()} disabled={busyId === 'create' || !name.trim() || !command.trim()}><Plus size={14} /> {busyId === 'create' ? 'Adding…' : 'Add server'}</button></div>
+          <p className="mcp-footnote">On Windows, npm/npx commands are usually launched through <code>cmd.exe</code> with arguments such as <code>["/c", "npx", "-y", "package-name"]</code>. RelayDesk does not enable shell mode.</p>
+        </section>
+
+        <section className="panel mcp-server-panel">
+          <div className="panel-heading"><div><div className="section-kicker">SERVER LIFECYCLE</div><h3>Configured servers</h3></div><span className="activity-count">{servers.length} SERVERS</span></div>
+          {loading ? <div className="chat-empty"><RefreshCw size={18} className="spin" />Loading MCP servers…</div> : servers.length === 0 ? <div className="empty-activity"><Network size={20} /><strong>No MCP servers configured</strong><span>Add a local stdio server or import your Claude Desktop configuration.</span></div> : <div className="mcp-server-list">{servers.map((server) => <article key={server.id} className={`mcp-server-row ${selectedServerId === server.id ? 'selected' : ''}`}>
+            <button className="mcp-server-select" onClick={() => setSelectedServerId(server.id)}><span className={`mcp-status-dot ${server.status}`} /><span><strong>{server.name}</strong><small>{server.command} {server.args.join(' ')}</small><em>{server.status.toUpperCase()} {server.protocolVersion ? `· ${server.protocolVersion}` : ''}</em></span></button>
+            <div className="mcp-server-actions">{server.status === 'connected' ? <button className="icon-button small" title="Disconnect" onClick={() => void disconnectServer(server)} disabled={busyId === server.id}><Power size={14} /></button> : <button className="button button-quiet" onClick={() => void connectServer(server)} disabled={busyId === server.id || !server.enabled}>{busyId === server.id ? 'Connecting…' : 'Connect'}</button>}<button className="icon-button small" title="Enable or disable server" onClick={() => void toggleServer(server)} disabled={busyId === server.id}>{server.enabled ? <Check size={14} /> : <X size={14} />}</button><button className="icon-button small danger-icon" title="Remove server" onClick={() => void deleteServer(server)} disabled={busyId === server.id}><Trash2 size={14} /></button></div>
+          </article>)}</div>}
+        </section>
+
+        {selectedServer && <section className="panel mcp-detail-panel">
+          <div className="panel-heading"><div><div className="section-kicker">SERVER DETAILS</div><h3>{selectedServer.name}</h3></div><span className={`provider-state ${selectedServer.status === 'connected' ? 'connected' : ''}`}><i />{selectedServer.status.toUpperCase()}</span></div>
+          <div className="mcp-command-line"><code>{selectedServer.command} {selectedServer.args.join(' ')}</code><button className="button button-quiet" onClick={() => void refreshTools(selectedServer)} disabled={selectedServer.status !== 'connected' || busyId === selectedServer.id}><RefreshCw size={13} /> Refresh tools</button></div>
+          {selectedServer.lastError && <div className="mcp-last-error"><AlertTriangle size={13} />{selectedServer.lastError}</div>}
+          {selectedServer.envKeys.length > 0 && <div className="mcp-secrets"><div className="section-kicker">ENVIRONMENT SECRETS · WINDOWS CREDENTIAL MANAGER</div>{selectedServer.envKeys.map((key) => <div className="mcp-secret-row" key={key}><div><strong>{key}</strong><small>{secretStatus[key] ? 'Secret saved locally' : 'Secret not configured'}</small></div><input className="form-input" type="password" autoComplete="new-password" placeholder={secretStatus[key] ? 'Enter a new value to replace' : 'Enter secret value'} value={secretInputs[key] ?? ''} onChange={(event) => setSecretInputs((current) => ({ ...current, [key]: event.target.value }))} /><button className="button button-quiet" onClick={() => void saveSecret(key)} disabled={busyId === `secret:${key}` || !(secretInputs[key] ?? '').trim()}>Save</button>{secretStatus[key] && <button className="icon-button small danger-icon" onClick={() => void removeSecret(key)} title="Remove saved secret"><Trash2 size={13} /></button>}</div>)}</div>}
+          <div className="mcp-tools-heading"><div><div className="section-kicker">DISCOVERED CAPABILITIES</div><h3>Tools ({selectedTools.length})</h3></div><span className="subtle-meta">Agent tools are opt-in</span></div>
+          {selectedServer.status !== 'connected' ? <div className="empty-activity"><Power size={19} /><strong>Connect this server to discover tools</strong><span>Tool definitions are fetched from the running MCP process.</span></div> : selectedTools.length === 0 ? <div className="empty-activity"><Wrench size={19} /><strong>No tools discovered</strong><span>Refresh the connection or check the server logs.</span></div> : <div className="mcp-tool-list">{selectedTools.map((tool) => <article className="mcp-tool-card" key={tool.id}>
+            <div className="mcp-tool-top"><div><strong>{tool.title || tool.name}</strong><code>{tool.name}</code><p>{tool.description || 'No description supplied by the MCP server.'}</p></div><span className={`mini-chip ${tool.enabled ? 'active' : ''}`}>{tool.enabled ? 'AGENT ENABLED' : 'DISABLED'}</span></div>
+            <div className="mcp-tool-controls"><label className="mcp-toggle-label"><input type="checkbox" checked={tool.enabled} onChange={(event) => void setPermission(tool, { enabled: event.target.checked })} /> Available to Agent</label><label className="mcp-toggle-label"><input type="checkbox" checked={tool.approvalRequired} onChange={(event) => void setPermission(tool, { approvalRequired: event.target.checked })} /> Require approval</label><button className="button button-quiet" onClick={() => setExpandedTool(expandedTool === tool.id ? '' : tool.id)}><Wrench size={13} /> Test tool</button></div>
+            {expandedTool === tool.id && <div className="mcp-tool-test"><label>Arguments (JSON object)<textarea className="form-input mcp-textarea" rows={3} spellCheck={false} value={toolArgs[tool.id] ?? '{}'} onChange={(event) => setToolArgs((current) => ({ ...current, [tool.id]: event.target.value }))} /></label><button className="button button-primary" onClick={() => void runManualTool(tool)} disabled={busyId === `tool:${tool.id}` || selectedServer.status !== 'connected'}>{busyId === `tool:${tool.id}` ? 'Running…' : 'Run once'}</button>{toolResults[tool.id] && <pre className="mcp-tool-result">{toolResults[tool.id]}</pre>}</div>}
+          </article>)}</div>}
+        </section>}
+      </div>
+
+      <aside className="mcp-side-column">
+        <section className="panel mcp-import-panel"><div className="section-kicker">MIGRATION</div><h3>Import Claude Desktop</h3><p>Preview <code>claude_desktop_config.json</code> and import supported local stdio servers.</p><label>Configuration path (optional)<input className="form-input" value={configPath} onChange={(event) => setConfigPath(event.target.value)} placeholder="Auto-detect from %APPDATA%" /></label><button className="button button-primary full-width" onClick={() => void previewClaude()} disabled={busyId === 'claude-preview'}><FileJson size={14} /> {busyId === 'claude-preview' ? 'Reading…' : 'Preview configuration'}</button>{preview && <div className="mcp-import-preview"><strong>{preview.fileName}</strong><small>{preview.importableCount} of {preview.totalEntries} entries can be imported.</small>{preview.servers.map((server) => <div className="mcp-import-row" key={server.name}><Check size={13} /><span><strong>{server.name}</strong><small>{server.command} · {server.envKeys.length} environment keys</small></span></div>)}<p>Secret values are deliberately excluded. Re-enter environment secrets after import.</p><div className="mcp-form-footer"><button className="button button-quiet" onClick={() => setPreview(null)}>Cancel</button><button className="button button-primary" onClick={() => void applyClaude()} disabled={busyId === 'claude-apply' || preview.importableCount === 0}>Import {preview.importableCount}</button></div></div>}</section>
+        <section className="panel mcp-log-panel"><div className="panel-heading"><div><div className="section-kicker">AUDIT TRAIL</div><h3>MCP activity</h3></div><span className="activity-count">{events.length}</span></div>{events.length === 0 ? <div className="empty-activity"><Activity size={18} /><strong>No MCP activity</strong><span>Connections and tool calls are recorded locally.</span></div> : <div className="mcp-event-list">{events.slice(0, 30).map((event) => <div className="mcp-event-row" key={event.id}><span className="mcp-event-dot" /><div><strong>{event.type}</strong><small>{event.summary}</small><time>{new Date(event.createdAt).toLocaleString()}</time></div></div>)}</div>}</section>
+        <section className="panel mcp-security-note"><ShieldCheck size={17} /><div><strong>Permission by default</strong><p>New tools are disabled for Agent and require approval. Uncheck approval only for tools you explicitly trust.</p></div></section>
+      </aside>
     </div>
   </div>;
 }
@@ -570,7 +808,7 @@ function AgentRunsPage({ onOpenChat }: { onOpenChat: () => void }) {
     finally { setLoading(false); }
   }, []);
   useEffect(() => { void refresh(); }, [refresh]);
-  return <div className="module-page agent-runs-page"><div className="module-hero-icon"><Bot size={24} /></div><div className="eyebrow">PHASE 2 · EXECUTION HISTORY <span className="eyebrow-line" /></div><h1>Agent runs</h1><p className="page-lede">Recent single-agent executions, including their mode, model, status, and final summary.</p><div className="agent-runs-actions"><button className="button button-primary" onClick={onOpenChat}><MessageSquareText size={14} /> Open AI Agent</button><button className="button button-quiet" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh</button></div>{error && <div className="chat-error">{error}</div>}<section className="panel agent-runs-list">{loading ? <div className="chat-empty"><RefreshCw size={18} className="spin" />Loading runs…</div> : runs.length === 0 ? <div className="empty-activity"><Bot size={20} /><strong>No agent runs yet</strong><span>Start a task from AI Agent to see execution history here.</span></div> : runs.map((run) => <div className="agent-run-row" key={run.id}><div><strong>{run.mode.toUpperCase()} · {run.modelId}</strong><span>{new Date(run.createdAt).toLocaleString()} · {run.id.slice(0, 8)}</span><p>{run.summary || 'No summary recorded.'}</p></div><span className={`agent-run-status ${run.status}`}>{run.status}</span></div>)}</section></div>;
+  return <div className="module-page agent-runs-page"><div className="module-hero-icon"><Bot size={24} /></div><div className="eyebrow">PHASE 3 · EXECUTION HISTORY <span className="eyebrow-line" /></div><h1>Agent runs</h1><p className="page-lede">Recent single-agent executions, including their mode, model, status, and final summary.</p><div className="agent-runs-actions"><button className="button button-primary" onClick={onOpenChat}><MessageSquareText size={14} /> Open AI Agent</button><button className="button button-quiet" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh</button></div>{error && <div className="chat-error">{error}</div>}<section className="panel agent-runs-list">{loading ? <div className="chat-empty"><RefreshCw size={18} className="spin" />Loading runs…</div> : runs.length === 0 ? <div className="empty-activity"><Bot size={20} /><strong>No agent runs yet</strong><span>Start a task from AI Agent to see execution history here.</span></div> : runs.map((run) => <div className="agent-run-row" key={run.id}><div><strong>{run.mode.toUpperCase()} · {run.modelId}</strong><span>{new Date(run.createdAt).toLocaleString()} · {run.id.slice(0, 8)}</span><p>{run.summary || 'No summary recorded.'}</p></div><span className={`agent-run-status ${run.status}`}>{run.status}</span></div>)}</section></div>;
 }
 
 type ProviderTestResult = { ok: boolean; modelCount: number; sampleModels: string[] };
@@ -638,6 +876,6 @@ function SettingsPage({ settings, systemInfo, apiConfigured, onSave, onRefresh, 
       <section className="panel settings-panel"><div className="settings-panel-title"><div className="settings-panel-icon"><Database size={17} /></div><div><h3>Local data</h3><span>Application data is stored on this device.</span></div></div>
         <div className="path-row"><span>Data directory</span><code>{systemInfo?.dataDirectory ?? 'Waiting for runtime…'}</code></div><div className="path-row"><span>SQLite database</span><code>{systemInfo?.databasePath ?? 'Waiting for runtime…'}</code></div><div className="path-row"><span>Runtime</span><code>{systemInfo ? `${systemInfo.nodeVersion} · ${systemInfo.platform}/${systemInfo.architecture}` : 'Not connected'}</code></div>
       </section>
-    </div><div className="settings-side"><section className="panel diagnostics-card"><div className="section-kicker">DIAGNOSTICS</div><h3>Runtime health</h3><p>Check that the desktop shell can communicate with the local Node runtime and database.</p><button className="button button-primary full-width" onClick={onRefresh} disabled={busy}><RefreshCw size={14} className={busy ? 'spin' : ''} /> Run health check</button><div className="diagnostics-foot"><ShieldCheck size={14} /> Provider secrets are held by the OS credential store.</div></section><section className="panel version-card"><div className="section-kicker">APPLICATION</div><div className="version-line"><span>RelayDesk</span><strong>v0.3.0</strong></div><div className="version-line"><span>Milestone</span><strong>2 / 8</strong></div><div className="version-line"><span>Storage</span><strong>SQLite</strong></div><div className="version-line"><span>Desktop shell</span><strong>Tauri 2</strong></div></section></div></div>
+    </div><div className="settings-side"><section className="panel diagnostics-card"><div className="section-kicker">DIAGNOSTICS</div><h3>Runtime health</h3><p>Check that the desktop shell can communicate with the local Node runtime and database.</p><button className="button button-primary full-width" onClick={onRefresh} disabled={busy}><RefreshCw size={14} className={busy ? 'spin' : ''} /> Run health check</button><div className="diagnostics-foot"><ShieldCheck size={14} /> Provider secrets are held by the OS credential store.</div></section><section className="panel version-card"><div className="section-kicker">APPLICATION</div><div className="version-line"><span>RelayDesk</span><strong>v0.4.0</strong></div><div className="version-line"><span>Milestone</span><strong>3 / 8</strong></div><div className="version-line"><span>Storage</span><strong>SQLite</strong></div><div className="version-line"><span>Desktop shell</span><strong>Tauri 2</strong></div></section></div></div>
   </div>;
 }

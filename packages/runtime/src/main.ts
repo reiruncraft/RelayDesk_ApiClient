@@ -2,6 +2,7 @@ import { createInterface } from 'node:readline';
 import { openRuntimeDatabase, handleRuntimeRequest, writeRuntimeLog } from './core.ts';
 import { handleProviderRequest } from './provider.ts';
 import { handleAgentRequest } from './agent.ts';
+import { McpManager } from './mcp.ts';
 import type { RuntimeContext } from './core.ts';
 import type { DatabaseSync } from 'node:sqlite';
 
@@ -13,11 +14,13 @@ function readArgument(name: string, fallback: string): string {
 const dataDir = readArgument('--data-dir', process.env.AGENT_PLATFORM_DATA_DIR ?? './.local-data');
 let db: DatabaseSync | undefined;
 let context: RuntimeContext | undefined;
+let mcpManager: McpManager | undefined;
 
 try {
   const opened = openRuntimeDatabase(dataDir);
   db = opened.db;
   context = opened.context;
+  mcpManager = new McpManager();
 } catch (error) {
   process.stderr.write(`Runtime database initialization failed: ${error instanceof Error ? error.message : String(error)}\n`);
   process.exit(1);
@@ -53,7 +56,10 @@ async function dispatchLine(line: string): Promise<void> {
       result = await handleAgentRequest(
         request.method, request.params, db!, context!,
         (event) => respond({ id: requestId, event: 'agent.event', data: event }),
+        fetch, mcpManager,
       );
+    } else if (request.method.startsWith('mcp.')) {
+      result = await mcpManager!.handleRequest(request.method, request.params, db!, context!);
     } else {
       result = handleRuntimeRequest(request.method, request.params, db!, context!);
     }
@@ -70,15 +76,16 @@ async function dispatchLine(line: string): Promise<void> {
   }
 }
 
-function shutdown(signal: string): void {
+async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   if (context) writeRuntimeLog(context.dataDir, 'info', 'runtime.shutdown', { signal });
+  if (mcpManager && db && context) await mcpManager.shutdown(db, context);
   try { db?.close(); } catch { /* Already closed. */ }
   input.close();
   process.exit(0);
 }
 
-input.on('close', () => shutdown('STDIN_CLOSED'));
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
+input.on('close', () => { void shutdown('STDIN_CLOSED'); });
+process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
+process.on('SIGINT', () => { void shutdown('SIGINT'); });

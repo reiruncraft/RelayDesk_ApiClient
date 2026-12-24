@@ -127,6 +127,44 @@ export function openRuntimeDatabase(dataDir: string): { db: DatabaseSync; contex
       UNIQUE(run_id, sequence)
     );
     CREATE INDEX IF NOT EXISTS idx_agent_run_events_sequence ON agent_run_events(run_id, sequence);
+    CREATE TABLE IF NOT EXISTS mcp_servers (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      command TEXT NOT NULL,
+      args_json TEXT NOT NULL DEFAULT '[]',
+      cwd TEXT,
+      env_keys_json TEXT NOT NULL DEFAULT '[]',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'disconnected',
+      protocol_version TEXT,
+      server_info_json TEXT,
+      last_error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_mcp_servers_name ON mcp_servers(name);
+    CREATE TABLE IF NOT EXISTS mcp_tools (
+      id TEXT PRIMARY KEY,
+      server_id TEXT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+      function_name TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      title TEXT,
+      description TEXT NOT NULL DEFAULT '',
+      input_schema_json TEXT NOT NULL DEFAULT '{"type":"object","properties":{}}',
+      enabled INTEGER NOT NULL DEFAULT 0,
+      approval_required INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL,
+      UNIQUE(server_id, name)
+    );
+    CREATE INDEX IF NOT EXISTS idx_mcp_tools_server ON mcp_tools(server_id, name);
+    CREATE TABLE IF NOT EXISTS mcp_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      server_id TEXT,
+      event_type TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_mcp_events_created ON mcp_events(id DESC);
   `);
 
   const conversationColumns = db.prepare('PRAGMA table_info(conversations)').all() as Array<{ name: string }>;
@@ -137,6 +175,7 @@ export function openRuntimeDatabase(dataDir: string): { db: DatabaseSync; contex
   migration.run(1, nowIso());
   migration.run(2, nowIso());
   migration.run(3, nowIso());
+  migration.run(4, nowIso());
 
   const insertDefault = db.prepare('INSERT OR IGNORE INTO settings(key, value_json, updated_at) VALUES (?, ?, ?)');
   for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
@@ -147,7 +186,7 @@ export function openRuntimeDatabase(dataDir: string): { db: DatabaseSync; contex
     dataDir,
     dbPath,
     startedAt: Date.now(),
-    appVersion: '0.3.0',
+    appVersion: '0.4.0',
   };
   writeRuntimeLog(dataDir, 'info', 'runtime.database.opened', { database: dbPath });
   return { db, context };
