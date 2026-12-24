@@ -31,17 +31,16 @@ type AppSettings = {
   reduceMotion: boolean;
   providerBaseUrl: string;
   defaultModel: string;
+  workspaceRoot: string;
 };
 type StoredMessage = { id: string; conversationId: string; role: 'system' | 'user' | 'assistant'; content: string; modelId: string; createdAt: string };
-type Conversation = { id: string; title: string; modelId: string; createdAt: string; updatedAt: string };
+type Conversation = { id: string; title: string; modelId: string; mode?: string; contextSummary?: string; createdAt: string; updatedAt: string };
 type ProviderModel = { id: string; ownedBy: string | null; created: number | null };
-type ChatStreamEvent = { event: 'delta' | 'done' | 'error'; text?: string; model?: string; usage?: unknown; error?: string };
-type ProviderMessage = { role: 'system' | 'user' | 'assistant'; content: string };
 type RuntimeEvent = { id: number; type: string; summary: string; createdAt: string };
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark', accentColor: '#a78bfa', reduceMotion: false,
-  providerBaseUrl: 'https://relayrouter.io/v1', defaultModel: '',
+  providerBaseUrl: 'https://relayrouter.io/v1', defaultModel: '', workspaceRoot: '',
 };
 
 const navItems: Array<{ id: NavId; label: string; icon: typeof LayoutDashboard; group: string }> = [
@@ -141,6 +140,13 @@ export default function App() {
     await saveSetting({ defaultModel });
   }, [saveSetting]);
 
+  const saveWorkspaceRoot = useCallback(async (path: string) => {
+    const checked = await runtimeRequest<{ path: string; name: string }>('agent.workspace.validate', { path });
+    const updated = await runtimeRequest<AppSettings>('settings.update', { patch: { workspaceRoot: checked.path } });
+    setSettings({ ...DEFAULT_SETTINGS, ...updated });
+    setToast(`Workspace set to ${checked.path}`);
+  }, []);
+
   const saveApiKey = useCallback(async (apiKey: string, baseUrl: string) => {
     const normalizedBaseUrl = baseUrl.trim().replace(/\/+$/, '');
     const updated = await runtimeRequest<AppSettings>('settings.update', { patch: { providerBaseUrl: normalizedBaseUrl } });
@@ -160,13 +166,13 @@ export default function App() {
   const pageContent = useMemo(() => {
     switch (activePage) {
       case 'chat':
-        return <ChatPage settings={settings} apiConfigured={providerConfigured} onOpenSettings={() => setActivePage('settings')} onSaveDefaultModel={saveDefaultModel} onToast={setToast} />;
+        return <ChatPage settings={settings} apiConfigured={providerConfigured} onOpenSettings={() => setActivePage('settings')} onSaveDefaultModel={saveDefaultModel} onSaveWorkspaceRoot={saveWorkspaceRoot} onToast={setToast} />;
       case 'settings':
         return <SettingsPage settings={settings} systemInfo={systemInfo} apiConfigured={providerConfigured} onSave={saveSetting} onRefresh={refreshRuntime} onSaveApiKey={saveApiKey} onDeleteApiKey={deleteApiKey} busy={busy} />;
       case 'workspace':
         return <ComingSoonPage icon={FolderKanban} title="Project workspace" eyebrow="PHASE 6" description="A focused place for your project files, code previews, terminal sessions, diffs, and project-specific context." features={['Project explorer and multi-root folders', 'Monaco editor with diff review', 'Managed terminal and local process activity']} />;
       case 'agents':
-        return <ComingSoonPage icon={Bot} title="Agent runtime" eyebrow="PHASE 2" description="The execution layer will turn a conversation into bounded, observable work. Single Agent is the default; multi-agent coordination comes later." features={['Ask, Plan, Code, Agent, and Debug modes', 'Tool-call timeline, stop and retry', 'Context manager and execution checkpoints']} />;
+        return <AgentRunsPage onOpenChat={() => setActivePage('chat')} />;
       case 'mcp':
         return <ComingSoonPage icon={Network} title="MCP servers" eyebrow="PHASE 3" description="Connect local tools through managed MCP processes. Each server will have explicit capabilities, permissions, connection status, and logs." features={['Local stdio server lifecycle', 'Tool discovery and per-tool permissions', 'Claude Desktop configuration import']} />;
       case 'skills':
@@ -176,7 +182,7 @@ export default function App() {
       default:
         return <OverviewPage health={health} systemInfo={systemInfo} events={events} lastChecked={lastChecked} onRefresh={refreshRuntime} busy={busy} />;
     }
-  }, [activePage, settings, systemInfo, saveSetting, saveDefaultModel, saveApiKey, deleteApiKey, providerConfigured, refreshRuntime, busy, health, events, lastChecked]);
+  }, [activePage, settings, systemInfo, saveSetting, saveDefaultModel, saveWorkspaceRoot, saveApiKey, deleteApiKey, providerConfigured, refreshRuntime, busy, health, events, lastChecked]);
 
   return (
     <div className="app-shell">
@@ -202,7 +208,6 @@ export default function App() {
                 return (
                   <button key={item.id} className={`nav-item ${activePage === item.id ? 'active' : ''}`} onClick={() => { setActivePage(item.id); setSidebarOpen(false); }}>
                     <Icon size={17} strokeWidth={1.8} /><span>{item.label}</span>
-                    {item.id === 'agents' && <span className="nav-beta">SOON</span>}
                   </button>
                 );
               })}
@@ -236,13 +241,13 @@ export default function App() {
             <div className={`runtime-pill ${runtimeState}`}><span className="status-dot" />{runtimeState === 'ready' ? 'Runtime ready' : runtimeState === 'checking' ? 'Connecting' : 'Runtime offline'}</div>
             <button className="icon-button" onClick={() => void refreshRuntime()} disabled={busy} aria-label="Refresh status" title="Refresh status"><RefreshCw size={16} className={busy ? 'spin' : ''} /></button>
             <div className="topbar-divider" />
-            <button className="help-button" onClick={() => setToast('Phase 0 foundation build · See docs/PHASE-0-REPORT.md')}><CircleHelp size={16} /><span>Help</span></button>
+            <button className="help-button" onClick={() => setToast('RelayDesk v0.3.0 · See docs/PHASE-2-REPORT.md')}><CircleHelp size={16} /><span>Help</span></button>
           </div>
         </header>
 
         <div className="page-wrap">
           <div className="page-content">{pageContent}</div>
-          <footer className="app-footer"><span>RELAYDESK <b>·</b> v0.2.0 AI CHAT CORE</span><span><LockKeyhole size={12} /> LOCAL-FIRST BY DEFAULT</span></footer>
+          <footer className="app-footer"><span>RELAYDESK <b>·</b> v0.3.0 SINGLE AGENT</span><span><LockKeyhole size={12} /> LOCAL-FIRST BY DEFAULT</span></footer>
         </div>
       </main>
 
@@ -279,12 +284,12 @@ function OverviewPage({ health, systemInfo, events, lastChecked, onRefresh, busy
 
       <div className="dashboard-grid">
         <section className="panel roadmap-panel">
-          <div className="panel-heading"><div><div className="section-kicker">BUILD PLAN</div><h3>What comes next</h3></div><span className="mini-chip">PHASE 1 / 8</span></div>
+          <div className="panel-heading"><div><div className="section-kicker">BUILD PLAN</div><h3>What comes next</h3></div><span className="mini-chip">PHASE 2 / 8</span></div>
           <div className="roadmap-list">
             <RoadmapRow icon={Monitor} title="Desktop foundation" detail="App shell, local runtime, SQLite, settings, logs" status="complete" />
             <RoadmapRow icon={MessageSquareText} title="AI chat core" detail="RelayRouter, model discovery, streaming conversations" status="complete" />
-            <RoadmapRow icon={Bot} title="Single Agent" detail="Modes, bounded tool loop, stop and retry" status="queued" />
-            <RoadmapRow icon={Plug} title="MCP + Skills" detail="Local tools, skill discovery, controlled execution" status="queued" />
+            <RoadmapRow icon={Bot} title="Single Agent" detail="Modes, bounded tool loop, stop, retry, workspace tools" status="complete" />
+            <RoadmapRow icon={Plug} title="MCP runtime" detail="Local tools, server lifecycle, controlled execution" status="next" />
           </div>
           <div className="panel-bottom-note"><span>Small, verifiable milestones.</span><span>Built in layers <ArrowDownRight size={13} /></span></div>
         </section>
@@ -318,11 +323,19 @@ function ComingSoonPage({ icon: Icon, title, eyebrow, description, features }: {
   return <div className="module-page"><div className="module-hero-icon"><Icon size={24} /></div><div className="eyebrow">PLATFORM MODULE <span className="eyebrow-line" /></div><h1>{title}</h1><p className="page-lede">{description}</p><div className="module-status-row"><span className="mini-chip">{eyebrow}</span><span className="queued-label"><span /> NOT IMPLEMENTED YET</span></div><section className="panel module-scope"><div className="section-kicker">PLANNED CAPABILITIES</div><h3>Included in this module</h3>{features.map((feature) => <div className="scope-row" key={feature}><div className="scope-check"><Check size={13} /></div><span>{feature}</span></div>)}</section><div className="module-footnote"><LockKeyhole size={14} /> This navigation item is a roadmap placeholder. It does not imply that the module is already functional.</div></div>;
 }
 
-function ChatPage({ settings, apiConfigured, onOpenSettings, onSaveDefaultModel, onToast }: {
+type AgentMode = 'ask' | 'plan' | 'code' | 'agent' | 'debug';
+type AgentStreamEvent = { event: string; text?: string; error?: string; data?: Record<string, unknown> };
+type AgentRunResult = { runId: string; answer: string; model: string; steps: number; toolCalls: number };
+type AgentRunItem = { id: string; conversationId: string; mode: string; modelId: string; status: string; summary: string; createdAt: string; updatedAt: string };
+type AgentActivity = { id: string; type: string; label: string; detail: string; ok?: boolean };
+type ContextInfo = { includedMessages: number; estimatedTokens: number; workspaceRoot: string | null; availableTools: string[] };
+
+function ChatPage({ settings, apiConfigured, onOpenSettings, onSaveDefaultModel, onSaveWorkspaceRoot, onToast }: {
   settings: AppSettings;
   apiConfigured: boolean;
   onOpenSettings: () => void;
   onSaveDefaultModel: (model: string) => Promise<void>;
+  onSaveWorkspaceRoot: (path: string) => Promise<void>;
   onToast: (message: string) => void;
 }) {
   const [models, setModels] = useState<ProviderModel[]>([]);
@@ -336,6 +349,15 @@ function ChatPage({ settings, apiConfigured, onOpenSettings, onSaveDefaultModel,
   const [chatError, setChatError] = useState('');
   const [model, setModel] = useState(settings.defaultModel);
   const [modelSearch, setModelSearch] = useState('');
+  const [mode, setMode] = useState<AgentMode>('ask');
+  const [workspaceInput, setWorkspaceInput] = useState(settings.workspaceRoot);
+  const [workspaceBusy, setWorkspaceBusy] = useState(false);
+  const [activeRunId, setActiveRunId] = useState('');
+  const [activities, setActivities] = useState<AgentActivity[]>([]);
+  const [contextInfo, setContextInfo] = useState<ContextInfo | null>(null);
+  const [lastPrompt, setLastPrompt] = useState('');
+  const [canRetry, setCanRetry] = useState(false);
+  const cancelledByUser = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const loadMessages = useCallback(async (conversationId: string) => {
@@ -346,12 +368,13 @@ function ChatPage({ settings, apiConfigured, onOpenSettings, onSaveDefaultModel,
   const loadConversations = useCallback(async () => {
     let rows = await runtimeRequest<Conversation[]>('conversations.list');
     if (rows.length === 0) {
-      const created = await runtimeRequest<Conversation>('conversation.create', { modelId: settings.defaultModel });
+      const created = await runtimeRequest<Conversation>('conversation.create', { modelId: settings.defaultModel, mode: 'ask' });
       rows = [created];
     }
     setConversations(rows);
     const selected = rows.find((row) => row.id === activeConversationId) ?? rows[0];
     setActiveConversationId(selected.id);
+    setMode((selected.mode as AgentMode) || 'ask');
     await loadMessages(selected.id);
   }, [activeConversationId, loadMessages, settings.defaultModel]);
 
@@ -364,123 +387,190 @@ function ChatPage({ settings, apiConfigured, onOpenSettings, onSaveDefaultModel,
       if (!settings.defaultModel && rows.length > 0) {
         setModel(rows[0].id);
         await onSaveDefaultModel(rows[0].id);
-      } else if (settings.defaultModel) {
-        setModel(settings.defaultModel);
-      }
+      } else if (settings.defaultModel) setModel(settings.defaultModel);
       setChatError('');
-    } catch (error) {
-      setChatError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setLoadingModels(false);
-    }
+    } catch (error) { setChatError(error instanceof Error ? error.message : String(error)); }
+    finally { setLoadingModels(false); }
   }, [apiConfigured, settings.providerBaseUrl, settings.defaultModel, onSaveDefaultModel]);
 
   useEffect(() => {
     let active = true;
     const boot = async () => {
-      try {
-        await loadConversations();
-      } catch (error) {
-        if (active) setChatError(error instanceof Error ? error.message : String(error));
-      } finally { if (active) setLoading(false); }
+      try { await loadConversations(); }
+      catch (error) { if (active) setChatError(error instanceof Error ? error.message : String(error)); }
+      finally { if (active) setLoading(false); }
       if (active) await loadModels();
     };
     void boot();
     return () => { active = false; };
   }, [loadConversations, loadModels]);
 
-  useEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-  }, [messages]);
+  useEffect(() => { setWorkspaceInput(settings.workspaceRoot); }, [settings.workspaceRoot]);
+  useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [messages, activities]);
 
   const filteredModels = useMemo(() => models.filter((item) => item.id.toLowerCase().includes(modelSearch.toLowerCase())), [models, modelSearch]);
 
   const createConversation = async () => {
     try {
-      const created = await runtimeRequest<Conversation>('conversation.create', { modelId: model || settings.defaultModel });
+      const created = await runtimeRequest<Conversation>('conversation.create', { modelId: model || settings.defaultModel, mode });
       setConversations((current) => [created, ...current]);
       setActiveConversationId(created.id);
-      setMessages([]);
-      setChatError('');
+      setMessages([]); setActivities([]); setContextInfo(null); setCanRetry(false); setChatError('');
     } catch (error) { onToast(error instanceof Error ? error.message : String(error)); }
   };
 
   const selectConversation = async (id: string) => {
-    setActiveConversationId(id);
-    setChatError('');
-    try { await loadMessages(id); }
+    setActiveConversationId(id); setChatError(''); setActivities([]); setContextInfo(null); setCanRetry(false);
+    try {
+      const selected = conversations.find((item) => item.id === id);
+      setMode((selected?.mode as AgentMode) || 'ask');
+      await loadMessages(id);
+    } catch (error) { setChatError(error instanceof Error ? error.message : String(error)); }
+  };
+
+  const changeMode = async (nextMode: AgentMode) => {
+    setMode(nextMode);
+    if (activeConversationId) {
+      try {
+        await runtimeRequest('conversation.mode.update', { conversationId: activeConversationId, mode: nextMode });
+        setConversations((current) => current.map((item) => item.id === activeConversationId ? { ...item, mode: nextMode } : item));
+      } catch (error) { setChatError(error instanceof Error ? error.message : String(error)); }
+    }
+  };
+
+  const saveWorkspace = async () => {
+    setWorkspaceBusy(true);
+    try { await onSaveWorkspaceRoot(workspaceInput.trim()); }
     catch (error) { setChatError(error instanceof Error ? error.message : String(error)); }
+    finally { setWorkspaceBusy(false); }
+  };
+
+  const runAgent = async (content: string, appendUser = true) => {
+    if (!content.trim() || sending) return;
+    if (!apiConfigured) { setChatError('Add your RelayRouter API key in Settings before sending a message.'); return; }
+    if (!model) { setChatError('No model is selected. Refresh the model list or choose a model.'); return; }
+    const conversationId = activeConversationId;
+    if (!conversationId) { setChatError('No active conversation. Create a new conversation and try again.'); return; }
+    if ((mode === 'code' || mode === 'agent') && !settings.workspaceRoot) {
+      setChatError('Set an active workspace folder before using Code or Agent mode.');
+      return;
+    }
+    cancelledByUser.current = false;
+    setChatError(''); setSending(true); setCanRetry(false); setActivities([]); setContextInfo(null);
+    setLastPrompt(content);
+    let userMessage: StoredMessage | null = null;
+    const runId = crypto.randomUUID();
+    setActiveRunId(runId);
+    let answer = '';
+    try {
+      if (appendUser) {
+        userMessage = await runtimeRequest<StoredMessage>('message.append', { conversationId, role: 'user', content, modelId: model });
+        setMessages((current) => [...current, userMessage!, { id: 'agent-streaming-assistant', conversationId, role: 'assistant', content: '', modelId: model, createdAt: new Date().toISOString() }]);
+      } else {
+        setMessages((current) => [...current, { id: 'agent-streaming-assistant', conversationId, role: 'assistant', content: '', modelId: model, createdAt: new Date().toISOString() }]);
+      }
+      const channel = new Channel<AgentStreamEvent>();
+      channel.onmessage = (event) => {
+        const data = event.data ?? {};
+        if (event.event === 'text.delta' && event.text) {
+          answer += event.text;
+          setMessages((current) => current.map((item) => item.id === 'agent-streaming-assistant' ? { ...item, content: answer } : item));
+        } else if (event.event === 'context.ready') {
+          setContextInfo({
+            includedMessages: Number(data.includedMessages ?? 0),
+            estimatedTokens: Number(data.estimatedTokens ?? 0),
+            workspaceRoot: typeof data.workspaceRoot === 'string' ? data.workspaceRoot : null,
+            availableTools: Array.isArray(data.availableTools) ? data.availableTools.filter((item): item is string => typeof item === 'string') : [],
+          });
+        } else if (event.event === 'step.started') {
+          setActivities((current) => [...current, { id: crypto.randomUUID(), type: 'step', label: `Model step ${String(data.step ?? '')}`, detail: `Running bounded agent step ${String(data.step ?? '')} of ${String(data.maxSteps ?? 8)}.` }]);
+        } else if (event.event === 'tool.started') {
+          setActivities((current) => [...current, { id: crypto.randomUUID(), type: 'tool', label: `Calling ${String(data.toolName ?? 'tool')}`, detail: JSON.stringify(data.arguments ?? {}) }]);
+        } else if (event.event === 'tool.finished') {
+          const summary = String(data.summary ?? 'Tool completed.');
+          setActivities((current) => [...current, { id: crypto.randomUUID(), type: 'result', label: summary, detail: JSON.stringify(data.result ?? {}).slice(0, 1200), ok: Boolean(data.ok) }]);
+        } else if (event.event === 'run.failed' || event.event === 'run.cancelled') {
+          setChatError(String(data.error ?? event.error ?? (event.event === 'run.cancelled' ? 'Agent stopped.' : 'Agent failed.')));
+          setCanRetry(event.event === 'run.failed');
+        }
+      };
+      const result = await invoke<AgentRunResult>('runtime_stream_request', {
+        method: 'agent.run',
+        params: { runId, conversationId, baseUrl: settings.providerBaseUrl, model, mode },
+        onEvent: channel,
+      });
+      answer = result.answer || answer;
+      if (!answer.trim()) throw new Error('The agent completed without a final response.');
+      const saved = await runtimeRequest<StoredMessage>('message.append', { conversationId, role: 'assistant', content: answer, modelId: model });
+      setMessages((current) => current.map((item) => item.id === 'agent-streaming-assistant' ? saved : item));
+      setConversations((current) => current.map((item) => item.id === conversationId ? { ...item, title: item.title === 'New conversation' && userMessage ? userMessage.content.slice(0, 58) : item.title, updatedAt: new Date().toISOString() } : item).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+      setCanRetry(false);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setChatError(message);
+      setCanRetry(!cancelledByUser.current);
+      setMessages((current) => current.filter((item) => item.id !== 'agent-streaming-assistant'));
+    } finally { setSending(false); setActiveRunId(''); }
   };
 
   const sendMessage = async () => {
     const content = prompt.trim();
-    if (!content || sending) return;
-    if (!apiConfigured) { setChatError('Add your RelayRouter API key in Settings before sending a message.'); return; }
-    if (!model) { setChatError('No model is selected. Refresh the model list in Settings or choose a model.'); return; }
-    const conversationId = activeConversationId;
-    if (!conversationId) { setChatError('No active conversation. Create a new conversation and try again.'); return; }
+    if (!content) return;
     setPrompt('');
-    setChatError('');
-    setSending(true);
-    try {
-      const userMessage = await runtimeRequest<StoredMessage>('message.append', { conversationId, role: 'user', content, modelId: model });
-      const apiMessages: ProviderMessage[] = [...messages, userMessage].filter((item) => item.role !== 'system').slice(-80).map((item) => ({ role: item.role as ProviderMessage['role'], content: item.content }));
-      setMessages((current) => [...current, userMessage, { id: 'streaming-assistant', conversationId, role: 'assistant', content: '', modelId: model, createdAt: new Date().toISOString() }]);
-      const channel = new Channel<ChatStreamEvent>();
-      let answer = '';
-      channel.onmessage = (event) => {
-        if (event.event === 'delta' && event.text) {
-          answer += event.text;
-          setMessages((current) => current.map((item) => item.id === 'streaming-assistant' ? { ...item, content: answer } : item));
-        }
-        if (event.event === 'error' && event.error) setChatError(event.error);
-      };
-      await invoke('runtime_stream_request', {
-        method: 'provider.chat.stream',
-        params: { baseUrl: settings.providerBaseUrl, model, messages: apiMessages },
-        onEvent: channel,
-      });
-      if (!answer.trim()) throw new Error('The provider completed the request without returning text.');
-      const saved = await runtimeRequest<StoredMessage>('message.append', { conversationId, role: 'assistant', content: answer, modelId: model });
-      setMessages((current) => current.map((item) => item.id === 'streaming-assistant' ? saved : item));
-      setConversations((current) => current.map((item) => item.id === conversationId ? { ...item, title: item.title === 'New conversation' ? content.slice(0, 58) : item.title, updatedAt: new Date().toISOString() } : item).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setChatError(message);
-      setMessages((current) => current.filter((item) => item.id !== 'streaming-assistant'));
-    } finally { setSending(false); }
+    await runAgent(content, true);
+  };
+
+  const stopAgent = async () => {
+    if (!activeRunId) return;
+    cancelledByUser.current = true;
+    try { await invoke('agent_cancel', { runId: activeRunId }); }
+    catch (error) { setChatError(error instanceof Error ? error.message : String(error)); }
+  };
+
+  const modeDescription: Record<AgentMode, string> = {
+    ask: 'Discussion and answers · no file changes',
+    plan: 'Inspect files and produce a plan · read-only',
+    code: 'Implement focused changes · workspace writes with backup',
+    agent: 'Complete multi-step work · workspace writes with backup',
+    debug: 'Diagnose issues using evidence · read-only by default',
   };
 
   return <div className="chat-page">
-    <div className="eyebrow">PHASE 1 · AI CHAT CORE <span className="eyebrow-line" /></div>
-    <div className="chat-heading"><div><h1>AI Chat</h1><p className="page-lede">A persistent conversation with models available to your RelayRouter key.</p></div><button className="button button-quiet" onClick={() => void createConversation()}><Plus size={14} /> New chat</button></div>
-    {!apiConfigured && <div className="chat-setup-banner"><div className="setup-banner-icon"><KeyRound size={19} /></div><div><strong>Connect RelayRouter to start chatting</strong><span>Your API key is saved in the Windows Credential Manager, not in the app database.</span></div><button className="button button-primary" onClick={onOpenSettings}>Configure provider <ArrowRight size={14} /></button></div>}
+    <div className="eyebrow">PHASE 2 · SINGLE AGENT <span className="eyebrow-line" /></div>
+    <div className="chat-heading"><div><h1>AI Agent</h1><p className="page-lede">A bounded, observable agent loop with separate work modes and workspace-scoped tools.</p></div><button className="button button-quiet" onClick={() => void createConversation()}><Plus size={14} /> New chat</button></div>
+    {!apiConfigured && <div className="chat-setup-banner"><div className="setup-banner-icon"><KeyRound size={19} /></div><div><strong>Connect RelayRouter to start</strong><span>Your API key is stored in Windows Credential Manager.</span></div><button className="button button-primary" onClick={onOpenSettings}>Configure provider <ArrowRight size={14} /></button></div>}
+    <div className="agent-controls panel">
+      <div className="agent-control-group"><label htmlFor="agent-mode">WORK MODE</label><select id="agent-mode" value={mode} onChange={(event) => void changeMode(event.target.value as AgentMode)} disabled={sending}><option value="ask">Ask</option><option value="plan">Plan</option><option value="code">Code</option><option value="agent">Agent</option><option value="debug">Debug</option></select><span>{modeDescription[mode]}</span></div>
+      <div className="agent-control-group workspace-input-group"><label htmlFor="agent-workspace">ACTIVE WORKSPACE</label><div><input id="agent-workspace" value={workspaceInput} onChange={(event) => setWorkspaceInput(event.target.value)} placeholder="D:\\Development\\MyProject" disabled={sending} /><button className="button button-quiet" onClick={() => void saveWorkspace()} disabled={workspaceBusy || sending || !workspaceInput.trim()}>{workspaceBusy ? 'Checking…' : 'Set folder'}</button></div><span>{settings.workspaceRoot ? `Tools are scoped to ${settings.workspaceRoot}` : 'Set a folder to enable workspace file tools.'}</span></div>
+    </div>
     <div className="chat-workspace">
-      <aside className="conversation-rail">
-        <div className="conversation-rail-title"><span>HISTORY</span><span>{conversations.length}</span></div>
-        {conversations.map((conversation) => <button key={conversation.id} className={`conversation-item ${activeConversationId === conversation.id ? 'active' : ''}`} onClick={() => void selectConversation(conversation.id)}><MessageSquareText size={14} /><span>{conversation.title}</span></button>)}
-      </aside>
+      <aside className="conversation-rail"><div className="conversation-rail-title"><span>HISTORY</span><span>{conversations.length}</span></div>{conversations.map((conversation) => <button key={conversation.id} className={`conversation-item ${activeConversationId === conversation.id ? 'active' : ''}`} onClick={() => void selectConversation(conversation.id)}><MessageSquareText size={14} /><span>{conversation.title}</span></button>)}</aside>
       <section className="chat-panel">
-        <div className="chat-toolbar">
-          <div className="chat-toolbar-label"><span className="status-dot" />{apiConfigured ? 'API KEY CONFIGURED' : 'PROVIDER NOT CONFIGURED'}</div>
-          <div className="model-picker-wrap">
-            <input className="model-search" value={modelSearch} onChange={(event) => setModelSearch(event.target.value)} placeholder="Filter models…" aria-label="Filter models" />
-            <select aria-label="Select model" value={model} onChange={(event) => { setModel(event.target.value); void onSaveDefaultModel(event.target.value); }} disabled={!apiConfigured || models.length === 0}>
-              {!model && <option value="">Select model</option>}
-              {model && !filteredModels.some((item) => item.id === model) && <option value={model}>{model}</option>}
-              {filteredModels.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}
-            </select>
-            <button className="icon-button small" onClick={() => void loadModels()} disabled={!apiConfigured || loadingModels} title="Refresh models"><RefreshCw size={14} className={loadingModels ? 'spin' : ''} /></button>
-          </div>
-        </div>
+        <div className="chat-toolbar"><div className="chat-toolbar-label"><span className="status-dot" />{apiConfigured ? `AGENT · ${mode.toUpperCase()}` : 'PROVIDER NOT CONFIGURED'}</div><div className="model-picker-wrap"><input className="model-search" value={modelSearch} onChange={(event) => setModelSearch(event.target.value)} placeholder="Filter models…" aria-label="Filter models" /><select aria-label="Select model" value={model} onChange={(event) => { setModel(event.target.value); void onSaveDefaultModel(event.target.value); }} disabled={!apiConfigured || models.length === 0 || sending}><option value="">Select model</option>{model && !filteredModels.some((item) => item.id === model) && <option value={model}>{model}</option>}{filteredModels.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}</select><button className="icon-button small" onClick={() => void loadModels()} disabled={!apiConfigured || loadingModels || sending} title="Refresh models"><RefreshCw size={14} className={loadingModels ? 'spin' : ''} /></button></div></div>
+        {contextInfo && <div className="context-inspector"><span><Database size={12} /> {contextInfo.includedMessages} messages</span><span>~{contextInfo.estimatedTokens.toLocaleString()} tokens</span><span>{contextInfo.availableTools.length} workspace tools</span>{contextInfo.workspaceRoot && <code>{contextInfo.workspaceRoot}</code>}</div>}
         <div className="chat-messages" ref={scrollRef}>
-          {loading ? <div className="chat-empty"><RefreshCw className="spin" size={21} /><strong>Loading conversations…</strong></div> : messages.length === 0 ? <div className="chat-empty"><div className="chat-empty-mark"><Sparkles size={23} /></div><strong>What are we building today?</strong><span>Choose a model, type a message, and the response will stream into this conversation.</span>{!apiConfigured && <button className="text-action" onClick={onOpenSettings}>Set up your API key <ArrowRight size={13} /></button>}</div> : messages.map((item) => <div className={`message-row ${item.role}`} key={item.id}><div className="message-avatar">{item.role === 'assistant' ? <Sparkles size={15} /> : 'U'}</div><div className="message-content"><div className="message-meta"><strong>{item.role === 'assistant' ? 'RelayDesk' : 'You'}</strong><span>{item.modelId || (item.role === 'user' ? 'USER' : '')}</span></div><div className="message-text">{item.content || (item.id === 'streaming-assistant' ? <span className="stream-cursor" /> : '')}</div></div></div>)}
+          {loading ? <div className="chat-empty"><RefreshCw className="spin" size={21} /><strong>Loading conversations…</strong></div> : messages.length === 0 ? <div className="chat-empty"><div className="chat-empty-mark"><Bot size={23} /></div><strong>What should the agent work on?</strong><span>Choose a mode and model. Code and Agent modes can create or update text files in the active workspace.</span>{!apiConfigured && <button className="text-action" onClick={onOpenSettings}>Set up your API key <ArrowRight size={13} /></button>}</div> : messages.map((item) => <div className={`message-row ${item.role}`} key={item.id}><div className="message-avatar">{item.role === 'assistant' ? <Sparkles size={15} /> : 'U'}</div><div className="message-content"><div className="message-meta"><strong>{item.role === 'assistant' ? 'RelayDesk' : 'You'}</strong><span>{item.modelId || (item.role === 'user' ? 'USER' : '')}</span></div><div className="message-text">{item.content || (item.id === 'agent-streaming-assistant' ? <span className="stream-cursor" /> : '')}</div></div></div>)}
+          {activities.length > 0 && <div className="agent-activity-panel"><div className="agent-activity-title"><Activity size={13} /> AGENT ACTIVITY <span>{activities.length} EVENTS</span></div>{activities.map((activity) => <div className={`agent-activity-row ${activity.ok === false ? 'failed' : ''}`} key={activity.id}><span className="agent-activity-marker" /> <div><strong>{activity.label}</strong><code>{activity.detail}</code></div></div>)}</div>}
         </div>
-        {chatError && <div className="chat-error"><span>{chatError}</span><button onClick={() => setChatError('')} aria-label="Dismiss error"><X size={14} /></button></div>}
-        <div className="chat-composer"><textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder={apiConfigured ? 'Message RelayDesk… (Enter to send, Shift + Enter for newline)' : 'Configure a RelayRouter API key to start chatting…'} disabled={!apiConfigured || sending} rows={2} /><div className="composer-footer"><span><LockKeyhole size={12} /> Sent to {settings.providerBaseUrl}</span><button className="button button-primary" onClick={() => void sendMessage()} disabled={!prompt.trim() || sending || !apiConfigured}><Send size={14} /> {sending ? 'Generating…' : 'Send'}</button></div></div>
+        {chatError && <div className="chat-error"><span>{chatError}</span>{canRetry && !sending && <button className="button button-quiet" onClick={() => void runAgent(lastPrompt, false)}>Retry</button>}<button onClick={() => setChatError('')} aria-label="Dismiss error"><X size={14} /></button></div>}
+        <div className="chat-composer"><textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder={apiConfigured ? 'Describe the task for your agent… (Enter to send, Shift + Enter for newline)' : 'Configure a RelayRouter API key to start…'} disabled={!apiConfigured || sending} rows={2} /><div className="composer-footer"><span><LockKeyhole size={12} /> {mode === 'code' || mode === 'agent' ? 'Workspace writes are backed up' : 'Read-only workspace access'}</span>{sending ? <button className="button button-danger" onClick={() => void stopAgent()}><X size={14} /> Stop agent</button> : <button className="button button-primary" onClick={() => void sendMessage()} disabled={!prompt.trim() || !apiConfigured || !model}><Send size={14} /> Run agent</button>}</div></div>
       </section>
     </div>
   </div>;
+}
+
+function AgentRunsPage({ onOpenChat }: { onOpenChat: () => void }) {
+  const [runs, setRuns] = useState<AgentRunItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try { setRuns(await runtimeRequest<AgentRunItem[]>('agent.runs.list')); setError(''); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setLoading(false); }
+  }, []);
+  useEffect(() => { void refresh(); }, [refresh]);
+  return <div className="module-page agent-runs-page"><div className="module-hero-icon"><Bot size={24} /></div><div className="eyebrow">PHASE 2 · EXECUTION HISTORY <span className="eyebrow-line" /></div><h1>Agent runs</h1><p className="page-lede">Recent single-agent executions, including their mode, model, status, and final summary.</p><div className="agent-runs-actions"><button className="button button-primary" onClick={onOpenChat}><MessageSquareText size={14} /> Open AI Agent</button><button className="button button-quiet" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh</button></div>{error && <div className="chat-error">{error}</div>}<section className="panel agent-runs-list">{loading ? <div className="chat-empty"><RefreshCw size={18} className="spin" />Loading runs…</div> : runs.length === 0 ? <div className="empty-activity"><Bot size={20} /><strong>No agent runs yet</strong><span>Start a task from AI Agent to see execution history here.</span></div> : runs.map((run) => <div className="agent-run-row" key={run.id}><div><strong>{run.mode.toUpperCase()} · {run.modelId}</strong><span>{new Date(run.createdAt).toLocaleString()} · {run.id.slice(0, 8)}</span><p>{run.summary || 'No summary recorded.'}</p></div><span className={`agent-run-status ${run.status}`}>{run.status}</span></div>)}</section></div>;
 }
 
 type ProviderTestResult = { ok: boolean; modelCount: number; sampleModels: string[] };
@@ -548,6 +638,6 @@ function SettingsPage({ settings, systemInfo, apiConfigured, onSave, onRefresh, 
       <section className="panel settings-panel"><div className="settings-panel-title"><div className="settings-panel-icon"><Database size={17} /></div><div><h3>Local data</h3><span>Application data is stored on this device.</span></div></div>
         <div className="path-row"><span>Data directory</span><code>{systemInfo?.dataDirectory ?? 'Waiting for runtime…'}</code></div><div className="path-row"><span>SQLite database</span><code>{systemInfo?.databasePath ?? 'Waiting for runtime…'}</code></div><div className="path-row"><span>Runtime</span><code>{systemInfo ? `${systemInfo.nodeVersion} · ${systemInfo.platform}/${systemInfo.architecture}` : 'Not connected'}</code></div>
       </section>
-    </div><div className="settings-side"><section className="panel diagnostics-card"><div className="section-kicker">DIAGNOSTICS</div><h3>Runtime health</h3><p>Check that the desktop shell can communicate with the local Node runtime and database.</p><button className="button button-primary full-width" onClick={onRefresh} disabled={busy}><RefreshCw size={14} className={busy ? 'spin' : ''} /> Run health check</button><div className="diagnostics-foot"><ShieldCheck size={14} /> Provider secrets are held by the OS credential store.</div></section><section className="panel version-card"><div className="section-kicker">APPLICATION</div><div className="version-line"><span>RelayDesk</span><strong>v0.2.0</strong></div><div className="version-line"><span>Milestone</span><strong>1 / 8</strong></div><div className="version-line"><span>Storage</span><strong>SQLite</strong></div><div className="version-line"><span>Desktop shell</span><strong>Tauri 2</strong></div></section></div></div>
+    </div><div className="settings-side"><section className="panel diagnostics-card"><div className="section-kicker">DIAGNOSTICS</div><h3>Runtime health</h3><p>Check that the desktop shell can communicate with the local Node runtime and database.</p><button className="button button-primary full-width" onClick={onRefresh} disabled={busy}><RefreshCw size={14} className={busy ? 'spin' : ''} /> Run health check</button><div className="diagnostics-foot"><ShieldCheck size={14} /> Provider secrets are held by the OS credential store.</div></section><section className="panel version-card"><div className="section-kicker">APPLICATION</div><div className="version-line"><span>RelayDesk</span><strong>v0.3.0</strong></div><div className="version-line"><span>Milestone</span><strong>2 / 8</strong></div><div className="version-line"><span>Storage</span><strong>SQLite</strong></div><div className="version-line"><span>Desktop shell</span><strong>Tauri 2</strong></div></section></div></div>
   </div>;
 }

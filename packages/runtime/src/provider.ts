@@ -184,3 +184,123 @@ export async function handleProviderRequest(
       throw new Error(`Unknown provider method: ${method}`);
   }
 }
+
+export type AgentTool = {
+  type: 'function';
+  function: { name: string; description: string; parameters: Record<string, unknown> };
+};
+
+export type ProviderChatMessage = {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | null;
+  tool_call_id?: string;
+  tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>;
+};
+
+export type AgentCompletionMessage = ProviderChatMessage & {
+  role: 'assistant';
+  tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>;
+};
+
+export async function streamAgentCompletion(
+  input: { baseUrl: string; model: string; messages: ProviderChatMessage[]; tools: AgentTool[] },
+  emitText: (text: string) => void,
+  signal: AbortSignal,
+  fetcher: FetchLike = fetch,
+): Promise<{ message: AgentCompletionMessage; model: string; usage: unknown }> {
+  const baseUrl = normalizeBaseUrl(input.baseUrl);
+  const model = input.model.trim();
+  if (!model || model.length > 300) throw new Error('Choose a valid model before starting the agent.');
+  if (!input.messages.length || input.messages.length > 100) throw new Error('Agent context must contain between 1 and 100 messages.');
+
+  const response = await fetcher(`${baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${requireCredential()}`,
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    },
+    body: JSON.stringify({
+      model,
+      messages: input.messages,
+      stream: true,
+      ...(input.tools.length ? { tools: input.tools, tool_choice: 'auto', parallel_tool_calls: false } : {}),
+    }),
+    signal,
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  if (!response.body) throw new Error('RelayRouter did not return a streaming response body.');
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let content = '';
+  let usage: unknown = null;
+  let finished = false;
+  let returnedModel = model;
+  const toolCalls = new Map<number, { id: string; name: string; arguments: string }>();
+
+  const processLine = (rawLine: string) => {
+    const line = rawLine.trim();
+    if (!line.startsWith('data:')) return;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') { finished = true; return; }
+    let chunk: unknown;
+    try { chunk = JSON.parse(payload); } catch { return; }
+    if (!isRecord(chunk)) return;
+    if (isRecord(chunk.usage)) usage = chunk.usage;
+    if (typeof chunk.model === 'string') returnedModel = chunk.model;
+    const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
+    const first = choices[0];
+    if (!isRecord(first) || !isRecord(first.delta)) return;
+    const delta = first.delta;
+    if (typeof delta.content === 'string' && delta.content) {
+      content += delta.content;
+      emitText(delta.content);
+    } else if (Array.isArray(delta.content)) {
+      for (const part of delta.content) {
+        if (isRecord(part) && typeof part.text === 'string' && part.text) {
+          content += part.text;
+          emitText(part.text);
+        }
+      }
+    }
+    if (Array.isArray(delta.tool_calls)) {
+      for (const rawCall of delta.tool_calls) {
+        if (!isRecord(rawCall)) continue;
+        const index = Number.isInteger(rawCall.index) ? Number(rawCall.index) : 0;
+        const existing = toolCalls.get(index) ?? { id: '', name: '', arguments: '' };
+        if (typeof rawCall.id === 'string') existing.id += rawCall.id;
+        if (isRecord(rawCall.function)) {
+          if (typeof rawCall.function.name === 'string') existing.name += rawCall.function.name;
+          if (typeof rawCall.function.arguments === 'string') existing.arguments += rawCall.function.arguments;
+        }
+        toolCalls.set(index, existing);
+      }
+    }
+  };
+
+  try {
+    while (!finished) {
+      if (signal.aborted) throw signal.reason ?? new Error('Agent stopped.');
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+      for (const line of lines) processLine(line);
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) processLine(buffer);
+  } finally {
+    reader.releaseLock();
+  }
+
+  const calls = [...toolCalls.entries()].sort(([a], [b]) => a - b).map(([index, call]) => ({
+    id: call.id || `call_${index}_${Date.now()}`,
+    type: 'function' as const,
+    function: { name: call.name, arguments: call.arguments || '{}' },
+  })).filter((call) => call.function.name.length > 0);
+  const message: AgentCompletionMessage = { role: 'assistant', content: content || null, ...(calls.length ? { tool_calls: calls } : {}) };
+  return { message, model: returnedModel, usage };
+}

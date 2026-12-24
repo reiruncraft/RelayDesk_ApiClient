@@ -19,6 +19,7 @@ const DEFAULT_SETTINGS = {
   reduceMotion: false,
   providerBaseUrl: 'https://relayrouter.io/v1',
   defaultModel: '',
+  workspaceRoot: '',
 } as const;
 
 const ALLOWED_SETTINGS = new Set(Object.keys(DEFAULT_SETTINGS));
@@ -57,6 +58,9 @@ function validateSetting(key: string, value: unknown): void {
   }
   if (key === 'defaultModel' && (typeof value !== 'string' || value.length > 300)) {
     throw new Error('defaultModel must be a string no longer than 300 characters.');
+  }
+  if (key === 'workspaceRoot' && (typeof value !== 'string' || value.length > 2000)) {
+    throw new Error('workspaceRoot must be a path string no longer than 2,000 characters.');
   }
 }
 
@@ -100,11 +104,39 @@ export function openRuntimeDatabase(dataDir: string): { db: DatabaseSync; contex
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_messages_conversation_created ON messages(conversation_id, created_at);
+    CREATE TABLE IF NOT EXISTS agent_runs (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      mode TEXT NOT NULL,
+      model_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      summary TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_agent_runs_created ON agent_runs(created_at DESC);
+    CREATE TABLE IF NOT EXISTS agent_run_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+      sequence INTEGER NOT NULL,
+      event_type TEXT NOT NULL,
+      tool_name TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',
+      details_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      UNIQUE(run_id, sequence)
+    );
+    CREATE INDEX IF NOT EXISTS idx_agent_run_events_sequence ON agent_run_events(run_id, sequence);
   `);
+
+  const conversationColumns = db.prepare('PRAGMA table_info(conversations)').all() as Array<{ name: string }>;
+  if (!conversationColumns.some((column) => column.name === 'mode')) db.exec("ALTER TABLE conversations ADD COLUMN mode TEXT NOT NULL DEFAULT 'ask'");
+  if (!conversationColumns.some((column) => column.name === 'context_summary')) db.exec("ALTER TABLE conversations ADD COLUMN context_summary TEXT NOT NULL DEFAULT ''");
 
   const migration = db.prepare('INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)');
   migration.run(1, nowIso());
   migration.run(2, nowIso());
+  migration.run(3, nowIso());
 
   const insertDefault = db.prepare('INSERT OR IGNORE INTO settings(key, value_json, updated_at) VALUES (?, ?, ?)');
   for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
@@ -115,7 +147,7 @@ export function openRuntimeDatabase(dataDir: string): { db: DatabaseSync; contex
     dataDir,
     dbPath,
     startedAt: Date.now(),
-    appVersion: '0.2.0',
+    appVersion: '0.3.0',
   };
   writeRuntimeLog(dataDir, 'info', 'runtime.database.opened', { database: dbPath });
   return { db, context };
@@ -191,7 +223,7 @@ export function handleRuntimeRequest(
     }
 
     case 'conversations.list': {
-      return db.prepare(`SELECT id, title, model_id AS modelId, created_at AS createdAt, updated_at AS updatedAt
+      return db.prepare(`SELECT id, title, model_id AS modelId, mode, context_summary AS contextSummary, created_at AS createdAt, updated_at AS updatedAt
         FROM conversations ORDER BY updated_at DESC LIMIT 100`).all();
     }
 
@@ -199,10 +231,29 @@ export function handleRuntimeRequest(
       const id = typeof input.id === 'string' && input.id.length <= 100 ? input.id : randomUUID();
       const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim().slice(0, 80) : 'New conversation';
       const modelId = typeof input.modelId === 'string' ? input.modelId.slice(0, 300) : '';
+      const mode = typeof input.mode === 'string' && ['ask', 'plan', 'code', 'agent', 'debug'].includes(input.mode) ? input.mode : 'ask';
       const timestamp = nowIso();
-      db.prepare('INSERT INTO conversations(id, title, model_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
-        .run(id, title, modelId, timestamp, timestamp);
-      return { id, title, modelId, createdAt: timestamp, updatedAt: timestamp };
+      db.prepare('INSERT INTO conversations(id, title, model_id, mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, title, modelId, mode, timestamp, timestamp);
+      return { id, title, modelId, mode, createdAt: timestamp, updatedAt: timestamp };
+    }
+
+    case 'conversation.mode.update': {
+      const conversationId = typeof input.conversationId === 'string' ? input.conversationId : '';
+      const mode = typeof input.mode === 'string' ? input.mode : '';
+      if (!conversationId || !['ask', 'plan', 'code', 'agent', 'debug'].includes(mode)) throw new Error('A valid conversationId and agent mode are required.');
+      const result = db.prepare('UPDATE conversations SET mode = ?, updated_at = ? WHERE id = ?').run(mode, nowIso(), conversationId);
+      if (Number(result.changes) === 0) throw new Error('Conversation was not found.');
+      return { conversationId, mode };
+    }
+
+    case 'context.inspect': {
+      const conversationId = typeof input.conversationId === 'string' ? input.conversationId : '';
+      if (!conversationId) throw new Error('conversationId is required.');
+      const row = db.prepare('SELECT COUNT(*) AS messageCount, COALESCE(SUM(length(content)), 0) AS characterCount FROM messages WHERE conversation_id = ?').get(conversationId) as { messageCount: number; characterCount: number };
+      const settings = db.prepare("SELECT value_json FROM settings WHERE key = 'workspaceRoot'").get() as { value_json: string } | undefined;
+      const root = settings ? JSON.parse(settings.value_json) : '';
+      return { ...row, estimatedTokens: Math.ceil(row.characterCount / 4), workspaceRoot: root || null, maxMessages: 80, maxCharacters: 100000 };
     }
 
     case 'conversation.messages': {

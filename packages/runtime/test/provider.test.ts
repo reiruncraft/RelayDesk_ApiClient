@@ -55,3 +55,31 @@ test('provider rejects requests without a saved in-memory credential', async () 
   await handleProviderRequest('provider.credential.clear', {});
   await assert.rejects(() => handleProviderRequest('provider.models', { baseUrl: BASE_URL }), /No API key is saved/);
 });
+
+test('agent streaming parser accumulates streamed OpenAI tool calls', async () => {
+  const { streamAgentCompletion } = await import('../src/provider.ts');
+  await handleProviderRequest('provider.credential.set', { apiKey: 'sk-test-key-123456' });
+  const payloads = [
+    { choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_', type: 'function', function: { name: 'workspace_', arguments: '{"path":' } }] } }] },
+    { choices: [{ delta: { tool_calls: [{ index: 0, function: { name: 'list_files', arguments: '"src"}' } }] } }] },
+    { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+  ];
+  const sse = payloads.map((item) => `data: ${JSON.stringify(item)}\n\n`).join('') + 'data: [DONE]\n\n';
+  let requestBody: Record<string, unknown> = {};
+  const fetcher = mockFetch((_url, init) => {
+    requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return new Response(sse, { headers: { 'content-type': 'text/event-stream' } });
+  });
+  const result = await streamAgentCompletion({
+    baseUrl: BASE_URL,
+    model: 'test-model',
+    messages: [{ role: 'user', content: 'List the source files.' }],
+    tools: [{ type: 'function', function: { name: 'workspace_list_files', description: 'List files', parameters: { type: 'object' } } }],
+  }, () => undefined, new AbortController().signal, fetcher);
+  assert.equal(Array.isArray(requestBody.tools), true);
+  assert.equal((requestBody.tool_choice), 'auto');
+  assert.equal(result.message.tool_calls?.[0]?.id, 'call_');
+  assert.equal(result.message.tool_calls?.[0]?.function.name, 'workspace_list_files');
+  assert.equal(result.message.tool_calls?.[0]?.function.arguments, '{"path":"src"}');
+  await handleProviderRequest('provider.credential.clear', {});
+});

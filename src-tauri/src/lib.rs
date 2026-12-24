@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{ipc::Channel, Manager, State};
 
 const KEYRING_SERVICE: &str = "com.personalagent.relaydesk";
@@ -18,6 +18,7 @@ struct RuntimeStreamEvent {
     model: Option<String>,
     usage: Option<Value>,
     error: Option<String>,
+    data: Option<Value>,
 }
 
 fn credential_entry() -> Result<keyring::Entry, String> {
@@ -33,7 +34,7 @@ static REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
 struct RuntimeProcess {
     child: Child,
-    input: Option<ChildStdin>,
+    input: Arc<Mutex<Option<ChildStdin>>>,
     output: BufReader<ChildStdout>,
 }
 
@@ -65,7 +66,7 @@ impl RuntimeProcess {
 
         let mut process = Self {
             child,
-            input: Some(input),
+            input: Arc::new(Mutex::new(Some(input))),
             output: BufReader::new(output),
         };
         process.request("runtime.health", json!({}))?;
@@ -79,13 +80,13 @@ impl RuntimeProcess {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
         let id = REQUEST_ID.fetch_add(1, Ordering::Relaxed);
         let request = json!({ "id": id, "method": method, "params": params });
-        let input = self.input.as_mut().ok_or("Local runtime stdin is closed")?;
+        let mut input_guard = self.input.lock().map_err(|_| "Runtime input lock is poisoned")?;
+        let input = input_guard.as_mut().ok_or("Local runtime stdin is closed")?;
         serde_json::to_writer(&mut *input, &request)
             .map_err(|error| format!("Could not encode runtime request: {error}"))?;
-        input
-            .write_all(b"\n")
-            .and_then(|_| input.flush())
+        input.write_all(b"\n").and_then(|_| input.flush())
             .map_err(|error| format!("Could not send request to local runtime: {error}"))?;
+        drop(input_guard);
 
         let mut line = String::new();
         let bytes = self
@@ -120,11 +121,13 @@ impl RuntimeProcess {
     ) -> Result<Value, String> {
         let id = REQUEST_ID.fetch_add(1, Ordering::Relaxed);
         let request = json!({ "id": id, "method": method, "params": params });
-        let input = self.input.as_mut().ok_or("Runtime stdin is closed")?;
+        let mut input_guard = self.input.lock().map_err(|_| "Runtime input lock is poisoned")?;
+        let input = input_guard.as_mut().ok_or("Runtime stdin is closed")?;
         serde_json::to_writer(&mut *input, &request)
             .map_err(|error| format!("Could not encode streaming request: {error}"))?;
         input.write_all(b"\n").and_then(|_| input.flush())
             .map_err(|error| format!("Could not send streaming request: {error}"))?;
+        drop(input_guard);
 
         loop {
             let mut line = String::new();
@@ -136,29 +139,37 @@ impl RuntimeProcess {
             let response: Value = serde_json::from_str(&line)
                 .map_err(|error| format!("Runtime returned invalid streaming JSON: {error}"))?;
             if response.get("id").and_then(Value::as_u64) != Some(id) {
-                return Err("Streaming response ID did not match the request".to_string());
+                // Fire-and-forget control requests (for example agent.cancel) may complete
+                // while this long-running stream is active. Their response is intentionally ignored.
+                continue;
             }
             if let Some(event_name) = response.get("event").and_then(Value::as_str) {
                 let data = response.get("data").cloned().unwrap_or(Value::Null);
                 if event_name == "delta" {
                     let text = data.get("text").and_then(Value::as_str).map(str::to_string);
                     if let Some(text) = text {
-                        on_event.send(RuntimeStreamEvent { event: "delta".to_string(), text: Some(text), model: None, usage: None, error: None })
+                        on_event.send(RuntimeStreamEvent { event: "delta".to_string(), text: Some(text), model: None, usage: None, error: None, data: Some(data) })
                             .map_err(|error| format!("Could not deliver chat stream event: {error}"))?;
                     }
+                } else if event_name == "agent.event" {
+                    let event = data.get("type").and_then(Value::as_str).unwrap_or("agent.event").to_string();
+                    let text = data.get("text").and_then(Value::as_str).map(str::to_string);
+                    let error = data.get("error").and_then(Value::as_str).map(str::to_string);
+                    on_event.send(RuntimeStreamEvent { event, text, model: None, usage: None, error, data: Some(data) })
+                        .map_err(|error| format!("Could not deliver agent event: {error}"))?;
                 }
                 continue;
             }
             if response.get("ok").and_then(Value::as_bool) != Some(true) {
                 let message = response.pointer("/error/message").and_then(Value::as_str)
                     .unwrap_or("Provider streaming request failed").to_string();
-                let _ = on_event.send(RuntimeStreamEvent { event: "error".to_string(), text: None, model: None, usage: None, error: Some(message.clone()) });
+                let _ = on_event.send(RuntimeStreamEvent { event: "error".to_string(), text: None, model: None, usage: None, error: Some(message.clone()), data: None });
                 return Err(message);
             }
             let result = response.get("result").cloned().unwrap_or(Value::Null);
             let model = result.get("model").and_then(Value::as_str).map(str::to_string);
             let usage = result.get("usage").cloned();
-            on_event.send(RuntimeStreamEvent { event: "done".to_string(), text: None, model, usage, error: None })
+            on_event.send(RuntimeStreamEvent { event: "done".to_string(), text: None, model, usage, error: None, data: None })
                 .map_err(|error| format!("Could not finish chat stream: {error}"))?;
             return Ok(result);
         }
@@ -168,7 +179,7 @@ impl RuntimeProcess {
 impl Drop for RuntimeProcess {
     fn drop(&mut self) {
         // Closing stdin lets the Node process flush its log and close SQLite cleanly.
-        self.input.take();
+        if let Ok(mut input) = self.input.lock() { input.take(); }
         for _ in 0..40 {
             if self.child.try_wait().ok().flatten().is_some() {
                 return;
@@ -180,7 +191,10 @@ impl Drop for RuntimeProcess {
     }
 }
 
-struct RuntimeState(Mutex<RuntimeProcess>);
+struct RuntimeState {
+    process: Mutex<RuntimeProcess>,
+    input: Arc<Mutex<Option<ChildStdin>>>,
+}
 
 fn runtime_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf), String> {
     if cfg!(debug_assertions) {
@@ -213,7 +227,7 @@ fn runtime_request(
     params: Option<Value>,
 ) -> Result<Value, String> {
     let mut runtime = state
-        .0
+        .process
         .lock()
         .map_err(|_| "Runtime lock is poisoned".to_string())?;
     runtime.request(&method, params.unwrap_or_else(|| json!({})))
@@ -226,8 +240,19 @@ fn runtime_stream_request(
     params: Option<Value>,
     on_event: Channel<RuntimeStreamEvent>,
 ) -> Result<Value, String> {
-    let mut runtime = state.0.lock().map_err(|_| "Runtime lock is poisoned".to_string())?;
+    let mut runtime = state.process.lock().map_err(|_| "Runtime lock is poisoned".to_string())?;
     runtime.stream_request(&method, params.unwrap_or_else(|| json!({})), on_event)
+}
+
+#[tauri::command]
+fn agent_cancel(state: State<'_, RuntimeState>, run_id: String) -> Result<(), String> {
+    let id = REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    let request = json!({ "id": id, "method": "agent.cancel", "params": { "runId": run_id } });
+    let mut guard = state.input.lock().map_err(|_| "Runtime input lock is poisoned")?;
+    let input = guard.as_mut().ok_or("Local runtime stdin is closed")?;
+    serde_json::to_writer(&mut *input, &request).map_err(|error| format!("Could not encode cancel request: {error}"))?;
+    input.write_all(b"\n").and_then(|_| input.flush()).map_err(|error| format!("Could not send cancel request: {error}"))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -243,7 +268,7 @@ fn provider_save_api_key(state: State<'_, RuntimeState>, api_key: String) -> Res
     }
     credential_entry()?.set_password(api_key)
         .map_err(|error| format!("Could not save API key to the OS credential store: {error}"))?;
-    let mut runtime = state.0.lock().map_err(|_| "Runtime lock is poisoned".to_string())?;
+    let mut runtime = state.process.lock().map_err(|_| "Runtime lock is poisoned".to_string())?;
     runtime.request("provider.credential.set", json!({ "apiKey": api_key }))?;
     Ok(())
 }
@@ -252,7 +277,7 @@ fn provider_save_api_key(state: State<'_, RuntimeState>, api_key: String) -> Res
 fn provider_delete_api_key(state: State<'_, RuntimeState>) -> Result<(), String> {
     let entry = credential_entry()?;
     let _ = entry.delete_credential();
-    let mut runtime = state.0.lock().map_err(|_| "Runtime lock is poisoned".to_string())?;
+    let mut runtime = state.process.lock().map_err(|_| "Runtime lock is poisoned".to_string())?;
     runtime.request("provider.credential.clear", json!({}))?;
     Ok(())
 }
@@ -264,12 +289,14 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir)?;
             let runtime = RuntimeProcess::spawn(app.handle(), &data_dir)
                 .map_err(std::io::Error::other)?;
-            app.manage(RuntimeState(Mutex::new(runtime)));
+            let input = Arc::clone(&runtime.input);
+            app.manage(RuntimeState { process: Mutex::new(runtime), input });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             runtime_request,
             runtime_stream_request,
+            agent_cancel,
             provider_credential_status,
             provider_save_api_key,
             provider_delete_api_key

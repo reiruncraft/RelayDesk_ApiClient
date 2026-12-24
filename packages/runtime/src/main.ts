@@ -1,6 +1,7 @@
 import { createInterface } from 'node:readline';
 import { openRuntimeDatabase, handleRuntimeRequest, writeRuntimeLog } from './core.ts';
 import { handleProviderRequest } from './provider.ts';
+import { handleAgentRequest } from './agent.ts';
 import type { RuntimeContext } from './core.ts';
 import type { DatabaseSync } from 'node:sqlite';
 
@@ -47,6 +48,11 @@ async function dispatchLine(line: string): Promise<void> {
         request.method,
         request.params,
         (event) => respond({ id: requestId, event: event.event, data: event }),
+      );
+    } else if (request.method.startsWith('agent.')) {
+      result = await handleAgentRequest(
+        request.method, request.params, db!, context!,
+        (event) => respond({ id: requestId, event: 'agent.event', data: event }),
       );
     } else {
       result = handleRuntimeRequest(request.method, request.params, db!, context!);

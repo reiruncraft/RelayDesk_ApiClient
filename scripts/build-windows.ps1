@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
-Write-Host '== RelayDesk Phase 1: Windows build ==' -ForegroundColor Cyan
+Write-Host '== RelayDesk Phase 2: Windows build ==' -ForegroundColor Cyan
 & (Join-Path $PSScriptRoot 'bootstrap-windows.ps1')
 if (-not $?) { throw 'Prerequisite check script failed.' }
 
