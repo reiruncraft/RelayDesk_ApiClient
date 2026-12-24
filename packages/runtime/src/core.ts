@@ -20,6 +20,7 @@ const DEFAULT_SETTINGS = {
   providerBaseUrl: 'https://relayrouter.io/v1',
   defaultModel: '',
   workspaceRoot: '',
+  activeProjectId: '',
 } as const;
 
 const ALLOWED_SETTINGS = new Set(Object.keys(DEFAULT_SETTINGS));
@@ -61,6 +62,9 @@ function validateSetting(key: string, value: unknown): void {
   }
   if (key === 'workspaceRoot' && (typeof value !== 'string' || value.length > 2000)) {
     throw new Error('workspaceRoot must be a path string no longer than 2,000 characters.');
+  }
+  if (key === 'activeProjectId' && (typeof value !== 'string' || value.length > 100)) {
+    throw new Error('activeProjectId must be a string no longer than 100 characters.');
   }
 }
 
@@ -210,6 +214,29 @@ export function openRuntimeDatabase(dataDir: string): { db: DatabaseSync; contex
       installed_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_plugin_versions_history ON plugin_versions(plugin_id, installed_at DESC);
+    CREATE TABLE IF NOT EXISTS workspace_projects (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      root_path TEXT NOT NULL UNIQUE,
+      instructions TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      last_opened_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_workspace_projects_opened ON workspace_projects(last_opened_at DESC);
+    CREATE TABLE IF NOT EXISTS workspace_terminal_runs (
+      id TEXT PRIMARY KEY,
+      project_id TEXT,
+      command TEXT NOT NULL,
+      args_json TEXT NOT NULL DEFAULT '[]',
+      cwd TEXT NOT NULL,
+      exit_code INTEGER,
+      status TEXT NOT NULL,
+      output TEXT NOT NULL DEFAULT '',
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_workspace_terminal_created ON workspace_terminal_runs(created_at DESC);
   `);
 
   const conversationColumns = db.prepare('PRAGMA table_info(conversations)').all() as Array<{ name: string }>;
@@ -223,17 +250,34 @@ export function openRuntimeDatabase(dataDir: string): { db: DatabaseSync; contex
   migration.run(4, nowIso());
   migration.run(5, nowIso());
   migration.run(6, nowIso());
+  migration.run(7, nowIso());
 
   const insertDefault = db.prepare('INSERT OR IGNORE INTO settings(key, value_json, updated_at) VALUES (?, ?, ?)');
   for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
     insertDefault.run(key, JSON.stringify(value), nowIso());
   }
 
+  // Preserve the legacy single-workspace setting by registering it as the first project.
+  const legacyRootRow = db.prepare("SELECT value_json FROM settings WHERE key = 'workspaceRoot'").get() as { value_json: string } | undefined;
+  const legacyRoot = legacyRootRow ? JSON.parse(legacyRootRow.value_json) : '';
+  if (typeof legacyRoot === 'string' && legacyRoot.trim()) {
+    const existing = db.prepare('SELECT id FROM workspace_projects WHERE root_path = ?').get(legacyRoot) as { id: string } | undefined;
+    if (!existing) {
+      const projectId = randomUUID();
+      db.prepare('INSERT INTO workspace_projects(id, name, root_path, created_at, updated_at, last_opened_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(projectId, legacyRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? 'Workspace', legacyRoot, nowIso(), nowIso(), nowIso());
+      const activeId = db.prepare("SELECT value_json FROM settings WHERE key = 'activeProjectId'").get() as { value_json: string } | undefined;
+      if (!activeId || JSON.parse(activeId.value_json) === '') {
+        db.prepare("UPDATE settings SET value_json = ?, updated_at = ? WHERE key = 'activeProjectId'").run(JSON.stringify(projectId), nowIso());
+      }
+    }
+  }
+
   const context: RuntimeContext = {
     dataDir,
     dbPath,
     startedAt: Date.now(),
-    appVersion: '0.6.0',
+    appVersion: '0.7.0',
   };
   writeRuntimeLog(dataDir, 'info', 'runtime.database.opened', { database: dbPath });
   return { db, context };

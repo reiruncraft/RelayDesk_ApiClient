@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import {
-  Activity, ArrowDownRight, ArrowRight, Bot, Check, ChevronDown,
-  CircleHelp, Command, Cpu, Database, Eye, EyeOff, FileCode2, FolderKanban,
+  Activity, ArrowDownRight, ArrowRight, Bot, Check, ChevronDown, ChevronRight,
+  CircleHelp, Command, Cpu, Database, Eye, EyeOff, FileCode2, FilePlus2, Folder, FolderKanban, FolderOpen,
   KeyRound, LayoutDashboard, LockKeyhole, Menu, MessageSquareText, Monitor,
-  MoreHorizontal, Network, Package, Plug, Plus, RefreshCw, Send, Settings2,
+  MoreHorizontal, Network, Package, Plug, Plus, RefreshCw, Save, Search, Send, Settings2,
   ShieldCheck, Sparkles, Sun, Trash2, Workflow, X, Power, Wrench, FileJson, AlertTriangle,
+  Terminal as TerminalIcon, Play, Clock3, Code2, ChevronLeft, RotateCcw, ClipboardList,
 } from 'lucide-react';
 
 type NavId = 'chat' | 'overview' | 'workspace' | 'agents' | 'mcp' | 'skills' | 'extensions' | 'settings';
@@ -32,6 +33,7 @@ type AppSettings = {
   providerBaseUrl: string;
   defaultModel: string;
   workspaceRoot: string;
+  activeProjectId: string;
 };
 type StoredMessage = { id: string; conversationId: string; role: 'system' | 'user' | 'assistant'; content: string; modelId: string; createdAt: string };
 type Conversation = { id: string; title: string; modelId: string; mode?: string; contextSummary?: string; createdAt: string; updatedAt: string };
@@ -52,13 +54,13 @@ type PluginSourcePreview = { scanId: string; sourceType: 'folder' | 'zip' | 'git
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark', accentColor: '#a78bfa', reduceMotion: false,
-  providerBaseUrl: 'https://relayrouter.io/v1', defaultModel: '', workspaceRoot: '',
+  providerBaseUrl: 'https://relayrouter.io/v1', defaultModel: '', workspaceRoot: '', activeProjectId: '',
 };
 
 const navItems: Array<{ id: NavId; label: string; icon: typeof LayoutDashboard; group: string }> = [
   { id: 'chat', label: 'AI Chat', icon: MessageSquareText, group: 'WORKSPACE' },
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'WORKSPACE' },
-  { id: 'workspace', label: 'Projects', icon: FolderKanban, group: 'WORKSPACE' },
+  { id: 'workspace', label: 'Workspace', icon: FolderKanban, group: 'WORKSPACE' },
   { id: 'agents', label: 'Agents', icon: Bot, group: 'BUILD' },
   { id: 'mcp', label: 'MCP servers', icon: Network, group: 'BUILD' },
   { id: 'skills', label: 'Skills library', icon: Sparkles, group: 'BUILD' },
@@ -154,9 +156,13 @@ export default function App() {
 
   const saveWorkspaceRoot = useCallback(async (path: string) => {
     const checked = await runtimeRequest<{ path: string; name: string }>('agent.workspace.validate', { path });
-    const updated = await runtimeRequest<AppSettings>('settings.update', { patch: { workspaceRoot: checked.path } });
+    const projects = await runtimeRequest<Array<{ id: string; rootPath: string }>>('workspace.projects.list');
+    const existing = projects.find((project) => project.rootPath.toLowerCase() === checked.path.toLowerCase());
+    const project = existing ?? await runtimeRequest<{ id: string }>('workspace.project.add', { path: checked.path });
+    await runtimeRequest('workspace.project.activate', { projectId: project.id });
+    const updated = await runtimeRequest<AppSettings>('settings.get');
     setSettings({ ...DEFAULT_SETTINGS, ...updated });
-    setToast(`Workspace set to ${checked.path}`);
+    setToast(`Active project set to ${checked.path}`);
   }, []);
 
   const saveApiKey = useCallback(async (apiKey: string, baseUrl: string) => {
@@ -182,7 +188,7 @@ export default function App() {
       case 'settings':
         return <SettingsPage settings={settings} systemInfo={systemInfo} apiConfigured={providerConfigured} onSave={saveSetting} onRefresh={refreshRuntime} onSaveApiKey={saveApiKey} onDeleteApiKey={deleteApiKey} busy={busy} />;
       case 'workspace':
-        return <ComingSoonPage icon={FolderKanban} title="Project workspace" eyebrow="PHASE 6" description="A focused place for your project files, code previews, terminal sessions, diffs, and project-specific context." features={['Project explorer and multi-root folders', 'Monaco editor with diff review', 'Managed terminal and local process activity']} />;
+        return <WorkspacePage settings={settings} onRefreshSettings={refreshRuntime} onToast={setToast} />;
       case 'agents':
         return <AgentRunsPage onOpenChat={() => setActivePage('chat')} />;
       case 'mcp':
@@ -253,13 +259,13 @@ export default function App() {
             <div className={`runtime-pill ${runtimeState}`}><span className="status-dot" />{runtimeState === 'ready' ? 'Runtime ready' : runtimeState === 'checking' ? 'Connecting' : 'Runtime offline'}</div>
             <button className="icon-button" onClick={() => void refreshRuntime()} disabled={busy} aria-label="Refresh status" title="Refresh status"><RefreshCw size={16} className={busy ? 'spin' : ''} /></button>
             <div className="topbar-divider" />
-            <button className="help-button" onClick={() => setToast('RelayDesk v0.6.0 · See docs/PHASE-5-REPORT.md')}><CircleHelp size={16} /><span>Help</span></button>
+            <button className="help-button" onClick={() => setToast('RelayDesk v0.7.0 · See docs/PHASE-6-REPORT.md')}><CircleHelp size={16} /><span>Help</span></button>
           </div>
         </header>
 
         <div className="page-wrap">
           <div className="page-content">{pageContent}</div>
-          <footer className="app-footer"><span>RELAYDESK <b>·</b> v0.6.0 PLUGINS + SKILLS + MCP</span><span><LockKeyhole size={12} /> LOCAL-FIRST BY DEFAULT</span></footer>
+          <footer className="app-footer"><span>RELAYDESK <b>·</b> v0.7.0 WORKSPACE + PLUGINS + MCP</span><span><LockKeyhole size={12} /> LOCAL-FIRST BY DEFAULT</span></footer>
         </div>
       </main>
 
@@ -296,13 +302,15 @@ function OverviewPage({ health, systemInfo, events, lastChecked, onRefresh, busy
 
       <div className="dashboard-grid">
         <section className="panel roadmap-panel">
-          <div className="panel-heading"><div><div className="section-kicker">BUILD PLAN</div><h3>What comes next</h3></div><span className="mini-chip">PHASE 5 / 8</span></div>
+          <div className="panel-heading"><div><div className="section-kicker">BUILD PLAN</div><h3>What comes next</h3></div><span className="mini-chip">PHASE 6 / 8</span></div>
           <div className="roadmap-list">
             <RoadmapRow icon={Monitor} title="Desktop foundation" detail="App shell, local runtime, SQLite, settings, logs" status="complete" />
             <RoadmapRow icon={MessageSquareText} title="AI chat core" detail="RelayRouter, model discovery, streaming conversations" status="complete" />
             <RoadmapRow icon={Bot} title="Single Agent" detail="Modes, bounded tool loop, stop, retry, workspace tools" status="complete" />
             <RoadmapRow icon={Plug} title="MCP runtime" detail="Local tools, server lifecycle, controlled execution" status="complete" />
-            <RoadmapRow icon={Sparkles} title="Skills + extension system" detail="Multi-source skill collections, plugin install, permissions, updates" status="next" />
+            <RoadmapRow icon={Sparkles} title="Skills + extension system" detail="Multi-source skill collections, plugin install, permissions, updates" status="complete" />
+            <RoadmapRow icon={FolderKanban} title="Advanced Workspace" detail="Project explorer, editor, diff review, managed terminal, project context" status="complete" />
+            <RoadmapRow icon={Bot} title="Multi-Agent" detail="Group orchestration, task board, agent isolation and review" status="next" />
           </div>
           <div className="panel-bottom-note"><span>Small, verifiable milestones.</span><span>Built in layers <ArrowDownRight size={13} /></span></div>
         </section>
@@ -332,9 +340,294 @@ function RoadmapRow({ icon: Icon, title, detail, status }: { icon: typeof Cpu; t
   return <div className={`roadmap-row ${status}`}><div className="roadmap-icon"><Icon size={16} /></div><div className="roadmap-copy"><strong>{title}</strong><span>{detail}</span></div><div className={`roadmap-status ${status}`}>{status === 'complete' ? <><Check size={12} /> DONE</> : status === 'next' ? 'NEXT UP' : 'QUEUED'}</div></div>;
 }
 
-function ComingSoonPage({ icon: Icon, title, eyebrow, description, features }: { icon: typeof Cpu; title: string; eyebrow: string; description: string; features: string[] }) {
-  return <div className="module-page"><div className="module-hero-icon"><Icon size={24} /></div><div className="eyebrow">PLATFORM MODULE <span className="eyebrow-line" /></div><h1>{title}</h1><p className="page-lede">{description}</p><div className="module-status-row"><span className="mini-chip">{eyebrow}</span><span className="queued-label"><span /> NOT IMPLEMENTED YET</span></div><section className="panel module-scope"><div className="section-kicker">PLANNED CAPABILITIES</div><h3>Included in this module</h3>{features.map((feature) => <div className="scope-row" key={feature}><div className="scope-check"><Check size={13} /></div><span>{feature}</span></div>)}</section><div className="module-footnote"><LockKeyhole size={14} /> This navigation item is a roadmap placeholder. It does not imply that the module is already functional.</div></div>;
+type WorkspaceProject = { id: string; name: string; rootPath: string; instructions: string; active: boolean; createdAt: string; updatedAt: string; lastOpenedAt: string | null };
+type WorkspaceEntry = { name: string; path: string; type: 'file' | 'directory'; sizeBytes: number; modifiedAt: string; textFile: boolean };
+type WorkspaceFile = { path: string; content: string; sizeBytes: number; hash: string; modifiedAt: string };
+type WorkspaceSearchResult = { path: string; line: number; preview: string };
+type TerminalRun = { id: string; command: string; args?: string[]; cwd: string; exitCode: number | null; status: string; output: string; durationMs: number; createdAt?: string; timedOut?: boolean; truncated?: boolean; spawnError?: string | null };
+
+function simpleDiff(before: string, after: string) {
+  const left = before.split(/\r?\n/);
+  const right = after.split(/\r?\n/);
+  let prefix = 0;
+  while (prefix < left.length && prefix < right.length && left[prefix] === right[prefix]) prefix += 1;
+  let suffix = 0;
+  while (suffix < left.length - prefix && suffix < right.length - prefix && left[left.length - 1 - suffix] === right[right.length - 1 - suffix]) suffix += 1;
+  return {
+    commonTop: left.slice(0, prefix),
+    removed: left.slice(prefix, left.length - suffix),
+    added: right.slice(prefix, right.length - suffix),
+    commonBottom: suffix ? left.slice(left.length - suffix) : [],
+  };
 }
+
+function WorkspacePage({ settings, onRefreshSettings, onToast }: { settings: AppSettings; onRefreshSettings: () => Promise<void>; onToast: (message: string) => void }) {
+  const [projects, setProjects] = useState<WorkspaceProject[]>([]);
+  const [projectPathInput, setProjectPathInput] = useState(settings.workspaceRoot);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [currentPath, setCurrentPath] = useState('.');
+  const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
+  const [truncated, setTruncated] = useState(false);
+  const [selectedPath, setSelectedPath] = useState('');
+  const [originalContent, setOriginalContent] = useState('');
+  const [draftContent, setDraftContent] = useState('');
+  const [originalHash, setOriginalHash] = useState<string | null>(null);
+  const [showDiff, setShowDiff] = useState(false);
+  const [tab, setTab] = useState<'files' | 'terminal'>('files');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<WorkspaceSearchResult[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [contextOpen, setContextOpen] = useState(false);
+  const [projectInstructions, setProjectInstructions] = useState('');
+  const [terminalCommand, setTerminalCommand] = useState('');
+  const [terminalCwd, setTerminalCwd] = useState('.');
+  const [terminalResult, setTerminalResult] = useState<TerminalRun | null>(null);
+  const [terminalHistory, setTerminalHistory] = useState<TerminalRun[]>([]);
+  const dirty = Boolean(selectedPath) && draftContent !== originalContent;
+  const activeProject = projects.find((project) => project.active) ?? null;
+  const diff = useMemo(() => simpleDiff(originalContent, draftContent), [originalContent, draftContent]);
+
+  const refreshProjects = useCallback(async () => {
+    const result = await runtimeRequest<WorkspaceProject[]>('workspace.projects.list');
+    setProjects(result);
+    const active = result.find((project) => project.active);
+    if (active) setProjectPathInput(active.rootPath);
+  }, []);
+
+  const loadTree = useCallback(async (path = '.') => {
+    try {
+      const result = await runtimeRequest<{ entries: WorkspaceEntry[]; truncated: boolean }>('workspace.tree.list', { path });
+      setEntries(result.entries);
+      setTruncated(result.truncated);
+      setCurrentPath(path);
+      setError('');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      setEntries([]);
+    }
+  }, []);
+
+  const loadTerminalHistory = useCallback(async () => {
+    try { setTerminalHistory(await runtimeRequest<TerminalRun[]>('workspace.terminal.history')); }
+    catch { setTerminalHistory([]); }
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      await refreshProjects();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally { setLoading(false); }
+  }, [refreshProjects]);
+
+  useEffect(() => { void refreshAll(); }, [refreshAll]);
+  useEffect(() => {
+    if (!activeProject) {
+      setEntries([]);
+      setSelectedPath('');
+      return;
+    }
+    void loadTree('.');
+    void (async () => {
+      try {
+        const [contextResult] = await Promise.all([
+          runtimeRequest<{ instructions: string }>('workspace.project.context.get'),
+          loadTerminalHistory(),
+        ]);
+        setProjectInstructions(contextResult.instructions);
+      } catch { setProjectInstructions(''); }
+    })();
+  }, [activeProject?.id, loadTree, loadTerminalHistory]);
+
+  const chooseProject = async (projectId: string) => {
+    setBusy(true);
+    try {
+      await runtimeRequest('workspace.project.activate', { projectId });
+      setSelectedPath(''); setOriginalContent(''); setDraftContent(''); setOriginalHash(null); setShowDiff(false);
+      await refreshProjects();
+      await onRefreshSettings();
+      onToast('Active project changed.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  };
+
+  const addProject = async () => {
+    const path = projectPathInput.trim();
+    if (!path) return;
+    setBusy(true);
+    try {
+      const added = await runtimeRequest<{ id: string; name: string }>('workspace.project.add', { path });
+      await runtimeRequest('workspace.project.activate', { projectId: added.id });
+      await refreshProjects(); await onRefreshSettings();
+      setCurrentPath('.'); setSelectedPath(''); setTerminalResult(null);
+      onToast(`Project ${added.name} added.`);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  };
+
+  const openEntry = async (entry: WorkspaceEntry) => {
+    if (entry.type === 'directory') { await loadTree(entry.path); setSelectedPath(''); setShowDiff(false); return; }
+    if (!entry.textFile) { onToast('This file type is not supported by the text editor.'); return; }
+    setBusy(true);
+    try {
+      const file = await runtimeRequest<WorkspaceFile>('workspace.file.read', { path: entry.path });
+      setSelectedPath(file.path); setOriginalContent(file.content); setDraftContent(file.content); setOriginalHash(file.hash); setShowDiff(false); setError('');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  };
+
+  const createFile = () => {
+    const path = window.prompt('New file path relative to project root', currentPath === '.' ? 'notes.md' : `${currentPath}/notes.md`);
+    if (!path?.trim()) return;
+    setSelectedPath(path.trim().replace(/\\/g, '/'));
+    setOriginalContent(''); setDraftContent(''); setOriginalHash(null); setShowDiff(true);
+    onToast('New file draft created. Review the diff before applying.');
+  };
+
+  const createFolder = async () => {
+    const path = window.prompt('New folder path relative to project root', currentPath === '.' ? 'new-folder' : `${currentPath}/new-folder`);
+    if (!path?.trim()) return;
+    try {
+      await runtimeRequest('workspace.folder.create', { path: path.trim() });
+      await loadTree(currentPath);
+      onToast('Folder created.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+  };
+
+  const applyChanges = async () => {
+    if (!selectedPath) return;
+    setBusy(true);
+    try {
+      const saved = await runtimeRequest<{ hash: string; backupPath: string | null; created: boolean }>('workspace.file.save', {
+        path: selectedPath, content: draftContent, expectedHash: originalHash,
+      });
+      setOriginalContent(draftContent); setOriginalHash(saved.hash); setShowDiff(false);
+      await loadTree(currentPath);
+      onToast(saved.created ? `Created ${selectedPath}.` : `Saved ${selectedPath}${saved.backupPath ? ` · backup: ${saved.backupPath}` : ''}`);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  };
+
+  const runSearch = async () => {
+    if (!searchQuery.trim()) { setSearchResults([]); return; }
+    setSearching(true);
+    try {
+      const result = await runtimeRequest<{ results: WorkspaceSearchResult[] }>('workspace.search', { query: searchQuery.trim() });
+      setSearchResults(result.results);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setSearching(false); }
+  };
+
+  const saveContext = async () => {
+    if (!activeProject) return;
+    setBusy(true);
+    try {
+      await runtimeRequest('workspace.project.context.update', { projectId: activeProject.id, instructions: projectInstructions });
+      setContextOpen(false);
+      onToast('Project context saved. It will be included in new Agent runs.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  };
+
+  const runTerminal = async () => {
+    if (!terminalCommand.trim()) return;
+    const accepted = window.confirm(`Run this direct executable command inside ${activeProject?.rootPath ?? 'the active project'}?\n\n${terminalCommand}\n\nNo shell is used. Review the executable and arguments before approving.`);
+    if (!accepted) return;
+    setBusy(true); setTerminalResult(null);
+    try {
+      const result = await runtimeRequest<TerminalRun>('workspace.terminal.run', { commandLine: terminalCommand, cwd: terminalCwd || '.', timeoutMs: 60_000 });
+      setTerminalResult(result); setTerminalCommand(''); await loadTerminalHistory();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  };
+
+  const navigateUp = () => {
+    if (currentPath === '.') return;
+    const parts = currentPath.split(/[\\/]/).filter(Boolean);
+    parts.pop();
+    void loadTree(parts.length ? parts.join('/') : '.');
+  };
+
+  const renderDiffPane = (kind: 'before' | 'after') => {
+    const lines = kind === 'before'
+      ? [...diff.commonTop.map((text) => ({ text, type: 'same' })), ...diff.removed.map((text) => ({ text, type: 'removed' })), ...diff.commonBottom.map((text) => ({ text, type: 'same' }))]
+      : [...diff.commonTop.map((text) => ({ text, type: 'same' })), ...diff.added.map((text) => ({ text, type: 'added' })), ...diff.commonBottom.map((text) => ({ text, type: 'same' }))];
+    return <pre className="workspace-diff-code">{lines.map((line, index) => <span className={`diff-line ${line.type}`} key={`${index}-${line.type}`}><i>{index + 1}</i>{line.text || ' '}</span>)}</pre>;
+  };
+
+  return (
+    <div className="workspace-page">
+      <div className="workspace-page-heading">
+        <div><div className="eyebrow">PROJECT ENVIRONMENT <span className="eyebrow-line" /></div><h1>Workspace</h1><p className="page-lede">Explore, edit, review, and run tools inside your selected local project.</p></div>
+        <div className="workspace-heading-actions"><button className="button button-quiet" onClick={() => void refreshAll()} disabled={loading}><RefreshCw size={13} /> Refresh</button><button className="button button-primary" onClick={() => void createFile()} disabled={!activeProject}><FilePlus2 size={13} /> New file</button></div>
+      </div>
+
+      <section className="panel workspace-project-bar">
+        <div className="workspace-project-identity"><div className="workspace-project-icon"><FolderKanban size={17} /></div><div><span>ACTIVE PROJECT</span><strong>{activeProject?.name ?? 'No project selected'}</strong><small>{activeProject?.rootPath ?? 'Add a local project folder to start.'}</small></div></div>
+        <div className="workspace-project-controls">
+          <select value={activeProject?.id ?? ''} onChange={(event) => { if (event.target.value) void chooseProject(event.target.value); }} disabled={!projects.length || busy} aria-label="Active project">
+            {!projects.length && <option value="">No projects yet</option>}
+            {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+          </select>
+          <input value={projectPathInput} onChange={(event) => setProjectPathInput(event.target.value)} placeholder="D:\\Development\\MyProject" aria-label="Project folder path" />
+          <button className="button button-quiet" onClick={() => void addProject()} disabled={busy || !projectPathInput.trim()}><Plus size={13} /> Add project</button>
+        </div>
+      </section>
+
+      {error && <div className="workspace-error"><AlertTriangle size={14} /><span>{error}</span><button className="icon-button" onClick={() => setError('')}><X size={13} /></button></div>}
+
+      {!activeProject ? (
+        <section className="panel workspace-empty"><div className="module-hero-icon"><FolderOpen size={24} /></div><h2>Open a project folder</h2><p>Enter an absolute folder path above. RelayDesk will register it as a project without moving or copying your files.</p><span className="workspace-empty-note">Access remains scoped to the folders you add here.</span></section>
+      ) : (
+        <>
+          <div className="workspace-main-toolbar">
+            <div className="workspace-tabs"><button className={tab === 'files' ? 'active' : ''} onClick={() => setTab('files')}><Folder size={13} /> Explorer</button><button className={tab === 'terminal' ? 'active' : ''} onClick={() => { setTab('terminal'); void loadTerminalHistory(); }}><TerminalIcon size={13} /> Terminal</button></div>
+            <div className="workspace-toolbar-actions"><button className="button button-quiet" onClick={() => setContextOpen((value) => !value)}><ClipboardList size={13} /> Project context</button><button className="button button-quiet" onClick={() => void createFolder()}><FolderOpen size={13} /> New folder</button></div>
+          </div>
+
+          {contextOpen && <section className="panel workspace-context-panel"><div className="panel-heading"><div><div className="section-kicker">PROJECT INSTRUCTIONS</div><h3>Context for this project</h3></div><button className="button button-primary" onClick={() => void saveContext()} disabled={busy}><Save size={13} /> Save context</button></div><textarea value={projectInstructions} onChange={(event) => setProjectInstructions(event.target.value)} placeholder="Describe the stack, conventions, important folders, build commands, and project-specific rules…" rows={5} /><p>These instructions are appended to future Single Agent runs for this project. They do not override system safety or tool permissions.</p></section>}
+
+          {tab === 'files' ? (
+            <div className="workspace-layout">
+              <aside className="panel workspace-explorer">
+                <div className="workspace-pane-heading"><div><div className="section-kicker">PROJECT FILES</div><strong>Explorer</strong></div><button className="icon-button" onClick={() => void loadTree(currentPath)} aria-label="Refresh files"><RefreshCw size={13} /></button></div>
+                <div className="workspace-search"><Search size={13} /><input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void runSearch(); }} placeholder="Search project text" /><button onClick={() => void runSearch()} disabled={searching}><ArrowRight size={13} /></button></div>
+                {searchResults.length > 0 && <div className="workspace-search-results"><div className="section-kicker">SEARCH RESULTS · {searchResults.length}</div>{searchResults.map((item, index) => <button key={`${item.path}-${item.line}-${index}`} onClick={async () => { const treePath = item.path.split('/').slice(0, -1).join('/') || '.'; await loadTree(treePath); const file = await runtimeRequest<WorkspaceFile>('workspace.file.read', { path: item.path }); setSelectedPath(file.path); setOriginalContent(file.content); setDraftContent(file.content); setOriginalHash(file.hash); }}><strong>{item.path}:{item.line}</strong><span>{item.preview}</span></button>)}</div>}
+                <div className="workspace-breadcrumb"><button onClick={() => void loadTree('.')}>root</button>{currentPath !== '.' && currentPath.split('/').map((part, index, parts) => <span key={`${part}-${index}`}><ChevronRight size={10} /><button onClick={() => void loadTree(parts.slice(0, index + 1).join('/'))}>{part}</button></span>)}</div>
+                <div className="workspace-file-list">
+                  {currentPath !== '.' && <button className="workspace-file-row parent" onClick={navigateUp}><ChevronLeft size={14} /><span>..</span></button>}
+                  {loading ? <div className="workspace-file-empty">Loading project…</div> : entries.length === 0 ? <div className="workspace-file-empty">This folder is empty.</div> : entries.map((entry) => <button key={entry.path} className={`workspace-file-row ${selectedPath === entry.path ? 'selected' : ''}`} onClick={() => void openEntry(entry)} title={entry.path}>{entry.type === 'directory' ? <Folder size={14} /> : entry.textFile ? <FileCode2 size={14} /> : <FileJson size={14} />}<span>{entry.name}</span>{entry.type === 'directory' && <ChevronRight size={12} className="workspace-row-chevron" />}</button>)}
+                  {truncated && <div className="workspace-file-empty">Showing first 600 entries.</div>}
+                </div>
+                <div className="workspace-explorer-footer"><span>{entries.length} entries</span><span>Local only</span></div>
+              </aside>
+
+              <section className="panel workspace-editor-panel">
+                <div className="workspace-pane-heading workspace-editor-heading"><div><div className="section-kicker">{showDiff ? 'REVIEW CHANGES' : 'EDITOR'}</div><strong>{selectedPath || 'No file open'}</strong></div><div className="workspace-editor-actions">{dirty && <span className="workspace-dirty-dot">Unsaved</span>}{dirty && !showDiff && <button className="button button-quiet" onClick={() => setShowDiff(true)}><Code2 size={13} /> Review diff</button>}{showDiff && dirty && <><button className="button button-quiet" onClick={() => { setDraftContent(originalContent); setShowDiff(false); }}><RotateCcw size={13} /> Discard</button><button className="button button-primary" onClick={() => void applyChanges()} disabled={busy}><Check size={13} /> Apply changes</button></>}</div></div>
+                {!selectedPath ? <div className="workspace-editor-empty"><FileCode2 size={24} /><strong>Select a text file</strong><span>Choose a file from Explorer or create a new file.</span></div> : showDiff ? (
+                  <div className="workspace-diff-view"><div className="workspace-diff-summary"><span><b className="diff-remove-count">− {diff.removed.length}</b> lines</span><span><b className="diff-add-count">+ {diff.added.length}</b> lines</span><span>Review before applying</span></div><div className="workspace-diff-columns"><div><div className="workspace-diff-title">BEFORE</div>{renderDiffPane('before')}</div><div><div className="workspace-diff-title">AFTER</div>{renderDiffPane('after')}</div></div></div>
+                ) : (
+                  <div className="workspace-editor-body"><div className="workspace-editor-gutter">{draftContent.split(/\r?\n/).map((_, index) => <span key={index}>{index + 1}</span>)}</div><textarea value={draftContent} onChange={(event) => setDraftContent(event.target.value)} spellCheck={false} autoCapitalize="off" autoCorrect="off" aria-label={`Editor ${selectedPath}`} /></div>
+                )}
+                <div className="workspace-editor-status"><span>{selectedPath ? `${draftContent.split(/\r?\n/).length} lines · ${formatBytes(new Blob([draftContent]).size)}` : 'Ready'}</span><span>{activeProject.name}</span></div>
+              </section>
+            </div>
+          ) : (
+            <div className="workspace-terminal-layout">
+              <section className="panel workspace-terminal-panel"><div className="workspace-pane-heading"><div><div className="section-kicker">MANAGED PROCESS RUNNER</div><strong><TerminalIcon size={14} /> Terminal</strong></div><span className="mini-chip">NO SHELL · DIRECT PROCESS</span></div><p className="workspace-terminal-note">Commands run with the project folder as the working directory. Each execution asks for confirmation, uses a direct executable (no shell), and has a 60-second timeout.</p><label className="workspace-terminal-label">WORKING DIRECTORY (RELATIVE TO PROJECT)</label><input className="workspace-terminal-input" value={terminalCwd} onChange={(event) => setTerminalCwd(event.target.value)} placeholder="." /><label className="workspace-terminal-label">COMMAND LINE</label><div className="workspace-command-row"><input className="workspace-terminal-input" value={terminalCommand} onChange={(event) => setTerminalCommand(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void runTerminal(); }} placeholder='node --version  ·  git status  ·  npm run build' /><button className="button button-primary" onClick={() => void runTerminal()} disabled={busy || !terminalCommand.trim()}><Play size={13} /> Run</button></div><div className="workspace-terminal-output"><div className="workspace-terminal-output-head"><span>{terminalResult ? `${terminalResult.status.toUpperCase()} · EXIT ${terminalResult.exitCode ?? '—'}` : 'OUTPUT'}</span>{terminalResult && <span>{terminalResult.durationMs} ms</span>}</div><pre>{terminalResult ? terminalResult.output || terminalResult.spawnError || '(no output)' : 'Command output will appear here.'}</pre></div></section>
+              <aside className="panel workspace-terminal-history"><div className="workspace-pane-heading"><div><div className="section-kicker">RECENT EXECUTIONS</div><strong>History</strong></div><button className="icon-button" onClick={() => void loadTerminalHistory()}><RefreshCw size={13} /></button></div>{terminalHistory.length === 0 ? <div className="workspace-file-empty">No commands run yet.</div> : terminalHistory.map((item) => <button key={item.id} className="workspace-terminal-history-item" onClick={() => setTerminalResult(item)}><span><b>{item.command} {item.args?.join(' ')}</b><small>{item.cwd} · {item.status} · {item.durationMs} ms</small></span><Clock3 size={12} /></button>)}</aside>
+            </div>
+          )}
+        </>
+      )}
+      <div className="workspace-security-note"><ShieldCheck size={13} /> File access is restricted to registered project folders. Secret files, dependency directories, and symlinks are excluded. Existing files are backed up before save.</div>
+    </div>
+  );
+}
+
 
 type AgentMode = 'ask' | 'plan' | 'code' | 'agent' | 'debug';
 type AgentStreamEvent = { event: string; text?: string; error?: string; data?: Record<string, unknown> };
@@ -1199,6 +1492,6 @@ function SettingsPage({ settings, systemInfo, apiConfigured, onSave, onRefresh, 
       <section className="panel settings-panel"><div className="settings-panel-title"><div className="settings-panel-icon"><Database size={17} /></div><div><h3>Local data</h3><span>Application data is stored on this device.</span></div></div>
         <div className="path-row"><span>Data directory</span><code>{systemInfo?.dataDirectory ?? 'Waiting for runtime…'}</code></div><div className="path-row"><span>SQLite database</span><code>{systemInfo?.databasePath ?? 'Waiting for runtime…'}</code></div><div className="path-row"><span>Runtime</span><code>{systemInfo ? `${systemInfo.nodeVersion} · ${systemInfo.platform}/${systemInfo.architecture}` : 'Not connected'}</code></div>
       </section>
-    </div><div className="settings-side"><section className="panel diagnostics-card"><div className="section-kicker">DIAGNOSTICS</div><h3>Runtime health</h3><p>Check that the desktop shell can communicate with the local Node runtime and database.</p><button className="button button-primary full-width" onClick={onRefresh} disabled={busy}><RefreshCw size={14} className={busy ? 'spin' : ''} /> Run health check</button><div className="diagnostics-foot"><ShieldCheck size={14} /> Provider secrets are held by the OS credential store.</div></section><section className="panel version-card"><div className="section-kicker">APPLICATION</div><div className="version-line"><span>RelayDesk</span><strong>v0.6.0</strong></div><div className="version-line"><span>Milestone</span><strong>5 / 8</strong></div><div className="version-line"><span>Storage</span><strong>SQLite</strong></div><div className="version-line"><span>Desktop shell</span><strong>Tauri 2</strong></div></section></div></div>
+    </div><div className="settings-side"><section className="panel diagnostics-card"><div className="section-kicker">DIAGNOSTICS</div><h3>Runtime health</h3><p>Check that the desktop shell can communicate with the local Node runtime and database.</p><button className="button button-primary full-width" onClick={onRefresh} disabled={busy}><RefreshCw size={14} className={busy ? 'spin' : ''} /> Run health check</button><div className="diagnostics-foot"><ShieldCheck size={14} /> Provider secrets are held by the OS credential store.</div></section><section className="panel version-card"><div className="section-kicker">APPLICATION</div><div className="version-line"><span>RelayDesk</span><strong>v0.7.0</strong></div><div className="version-line"><span>Milestone</span><strong>6 / 8</strong></div><div className="version-line"><span>Storage</span><strong>SQLite</strong></div><div className="version-line"><span>Desktop shell</span><strong>Tauri 2</strong></div></section></div></div>
   </div>;
 }
