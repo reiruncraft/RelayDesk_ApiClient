@@ -1,0 +1,40 @@
+{
+  "name": "personal-ai-agent-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local-first personal AI agent desktop platform",
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "npm run check && vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "check": "tsc --noEmit --pretty false && tsc --project tsconfig.runtime.json --pretty false",
+    "runtime:dev": "node --experimental-strip-types packages/runtime/src/main.ts",
+    "runtime:test": "node --experimental-strip-types --test packages/runtime/test/*.test.ts",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "prepare:runtime": "npm run runtime:compile && node scripts/prepare-runtime.mjs",
+    "runtime:compile": "tsc --project tsconfig.runtime.build.json"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "lucide-react": "^1.96.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.5",
+    "@tailwindcss/vite": "^4.3.5"
+  }
+}

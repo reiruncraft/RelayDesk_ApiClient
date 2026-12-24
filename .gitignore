@@ -1,0 +1,15 @@
+node_modules/
+dist/
+target/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+src-tauri/resources/runtime/node.exe
+src-tauri/gen/
+.DS_Store
+Thumbs.db
+
+src-tauri/resources/runtime/main.js
+src-tauri/resources/runtime/core.js
+packages/runtime/dist/

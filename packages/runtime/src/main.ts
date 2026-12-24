@@ -1,0 +1,57 @@
+import { createInterface } from 'node:readline';
+import { openRuntimeDatabase, handleRuntimeRequest, writeRuntimeLog } from './core.ts';
+import type { RuntimeContext } from './core.ts';
+import type { DatabaseSync } from 'node:sqlite';
+
+function readArgument(name: string, fallback: string): string {
+  const index = process.argv.indexOf(name);
+  return index >= 0 && process.argv[index + 1] ? process.argv[index + 1] : fallback;
+}
+
+const dataDir = readArgument('--data-dir', process.env.AGENT_PLATFORM_DATA_DIR ?? './.local-data');
+let db: DatabaseSync | undefined;
+let context: RuntimeContext | undefined;
+
+try {
+  const opened = openRuntimeDatabase(dataDir);
+  db = opened.db;
+  context = opened.context;
+} catch (error) {
+  process.stderr.write(`Runtime database initialization failed: ${error instanceof Error ? error.message : String(error)}\n`);
+  process.exit(1);
+}
+
+const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+let shuttingDown = false;
+
+function respond(payload: Record<string, unknown>): void {
+  process.stdout.write(`${JSON.stringify(payload)}\n`);
+}
+
+input.on('line', (line) => {
+  let requestId: unknown = null;
+  try {
+    const request = JSON.parse(line) as { id?: unknown; method?: unknown; params?: unknown };
+    requestId = request.id ?? null;
+    if (typeof request.method !== 'string') throw new Error('Request method must be a string');
+    const result = handleRuntimeRequest(request.method, request.params, db!, context!);
+    respond({ id: requestId, ok: true, result });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (context) writeRuntimeLog(context.dataDir, 'error', 'runtime.request.failed', { message });
+    respond({ id: requestId, ok: false, error: { message } });
+  }
+});
+
+function shutdown(signal: string): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  if (context) writeRuntimeLog(context.dataDir, 'info', 'runtime.shutdown', { signal });
+  try { db?.close(); } catch { /* Already closed. */ }
+  input.close();
+  process.exit(0);
+}
+
+input.on('close', () => shutdown('STDIN_CLOSED'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
