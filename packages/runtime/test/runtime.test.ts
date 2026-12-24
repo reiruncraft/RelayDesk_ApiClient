@@ -73,3 +73,44 @@ test('event history is capped at the newest 1,000 records', () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('provider defaults are persisted without storing provider credentials', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agent-platform-provider-settings-'));
+  try {
+    const { db, context } = openRuntimeDatabase(directory);
+    const settings = handleRuntimeRequest('settings.get', {}, db, context) as Record<string, unknown>;
+    assert.equal(settings.providerBaseUrl, 'https://relayrouter.io/v1');
+    assert.equal(settings.defaultModel, '');
+    assert.throws(() => handleRuntimeRequest('settings.update', { patch: { providerBaseUrl: 'http://example.com/v1' } }, db, context), /HTTPS/);
+    handleRuntimeRequest('settings.update', { patch: { providerBaseUrl: 'https://gateway.example/v1', defaultModel: 'example-model' } }, db, context);
+    const updated = handleRuntimeRequest('settings.get', {}, db, context) as Record<string, unknown>;
+    assert.equal(updated.providerBaseUrl, 'https://gateway.example/v1');
+    assert.equal(updated.defaultModel, 'example-model');
+    assert.equal(JSON.stringify(updated).includes('sk-secret'), false);
+    db.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('conversations and messages persist and update their title', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agent-platform-conversations-'));
+  try {
+    const { db, context } = openRuntimeDatabase(directory);
+    const created = handleRuntimeRequest('conversation.create', { modelId: 'model-a' }, db, context) as { id: string; title: string };
+    assert.equal(created.title, 'New conversation');
+    handleRuntimeRequest('message.append', { conversationId: created.id, role: 'user', content: 'Build my desktop agent', modelId: 'model-a' }, db, context);
+    handleRuntimeRequest('message.append', { conversationId: created.id, role: 'assistant', content: 'Let us start with the runtime.', modelId: 'model-a' }, db, context);
+    const rows = handleRuntimeRequest('conversation.messages', { conversationId: created.id }, db, context) as Array<{ role: string; content: string }>;
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].role, 'user');
+    assert.equal(rows[1].content, 'Let us start with the runtime.');
+    const list = handleRuntimeRequest('conversations.list', {}, db, context) as Array<{ id: string; title: string }>;
+    assert.equal(list[0].id, created.id);
+    assert.equal(list[0].title, 'Build my desktop agent');
+    assert.throws(() => handleRuntimeRequest('message.append', { conversationId: created.id, role: 'tool', content: 'invalid' }, db, context), /valid conversationId and message role/);
+    db.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

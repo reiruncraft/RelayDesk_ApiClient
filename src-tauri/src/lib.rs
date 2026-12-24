@@ -1,10 +1,33 @@
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use tauri::{Manager, State};
+use tauri::{ipc::Channel, Manager, State};
+
+const KEYRING_SERVICE: &str = "com.personalagent.relaydesk";
+const KEYRING_USER: &str = "relayrouter-api-key";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeStreamEvent {
+    event: String,
+    text: Option<String>,
+    model: Option<String>,
+    usage: Option<Value>,
+    error: Option<String>,
+}
+
+fn credential_entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+        .map_err(|error| format!("Could not access the operating system credential store: {error}"))
+}
+
+fn saved_api_key() -> Option<String> {
+    credential_entry().ok()?.get_password().ok()
+}
 
 static REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -46,6 +69,9 @@ impl RuntimeProcess {
             output: BufReader::new(output),
         };
         process.request("runtime.health", json!({}))?;
+        if let Some(api_key) = saved_api_key() {
+            process.request("provider.credential.set", json!({ "apiKey": api_key }))?;
+        }
         process.request("app.log", json!({ "eventType": "app.runtime.started", "summary": "Local runtime connected" }))?;
         Ok(process)
     }
@@ -84,6 +110,58 @@ impl RuntimeProcess {
                 .to_string());
         }
         Ok(response.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    fn stream_request(
+        &mut self,
+        method: &str,
+        params: Value,
+        on_event: Channel<RuntimeStreamEvent>,
+    ) -> Result<Value, String> {
+        let id = REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+        let request = json!({ "id": id, "method": method, "params": params });
+        let input = self.input.as_mut().ok_or("Runtime stdin is closed")?;
+        serde_json::to_writer(&mut *input, &request)
+            .map_err(|error| format!("Could not encode streaming request: {error}"))?;
+        input.write_all(b"\n").and_then(|_| input.flush())
+            .map_err(|error| format!("Could not send streaming request: {error}"))?;
+
+        loop {
+            let mut line = String::new();
+            let bytes = self.output.read_line(&mut line)
+                .map_err(|error| format!("Could not read streaming response: {error}"))?;
+            if bytes == 0 {
+                return Err("Local runtime closed its output during the streaming response".to_string());
+            }
+            let response: Value = serde_json::from_str(&line)
+                .map_err(|error| format!("Runtime returned invalid streaming JSON: {error}"))?;
+            if response.get("id").and_then(Value::as_u64) != Some(id) {
+                return Err("Streaming response ID did not match the request".to_string());
+            }
+            if let Some(event_name) = response.get("event").and_then(Value::as_str) {
+                let data = response.get("data").cloned().unwrap_or(Value::Null);
+                if event_name == "delta" {
+                    let text = data.get("text").and_then(Value::as_str).map(str::to_string);
+                    if let Some(text) = text {
+                        on_event.send(RuntimeStreamEvent { event: "delta".to_string(), text: Some(text), model: None, usage: None, error: None })
+                            .map_err(|error| format!("Could not deliver chat stream event: {error}"))?;
+                    }
+                }
+                continue;
+            }
+            if response.get("ok").and_then(Value::as_bool) != Some(true) {
+                let message = response.pointer("/error/message").and_then(Value::as_str)
+                    .unwrap_or("Provider streaming request failed").to_string();
+                let _ = on_event.send(RuntimeStreamEvent { event: "error".to_string(), text: None, model: None, usage: None, error: Some(message.clone()) });
+                return Err(message);
+            }
+            let result = response.get("result").cloned().unwrap_or(Value::Null);
+            let model = result.get("model").and_then(Value::as_str).map(str::to_string);
+            let usage = result.get("usage").cloned();
+            on_event.send(RuntimeStreamEvent { event: "done".to_string(), text: None, model, usage, error: None })
+                .map_err(|error| format!("Could not finish chat stream: {error}"))?;
+            return Ok(result);
+        }
     }
 }
 
@@ -141,6 +219,44 @@ fn runtime_request(
     runtime.request(&method, params.unwrap_or_else(|| json!({})))
 }
 
+#[tauri::command]
+fn runtime_stream_request(
+    state: State<'_, RuntimeState>,
+    method: String,
+    params: Option<Value>,
+    on_event: Channel<RuntimeStreamEvent>,
+) -> Result<Value, String> {
+    let mut runtime = state.0.lock().map_err(|_| "Runtime lock is poisoned".to_string())?;
+    runtime.stream_request(&method, params.unwrap_or_else(|| json!({})), on_event)
+}
+
+#[tauri::command]
+fn provider_credential_status() -> bool {
+    saved_api_key().is_some()
+}
+
+#[tauri::command]
+fn provider_save_api_key(state: State<'_, RuntimeState>, api_key: String) -> Result<(), String> {
+    let api_key = api_key.trim();
+    if api_key.len() < 8 || api_key.len() > 4096 {
+        return Err("API key must contain between 8 and 4,096 characters".to_string());
+    }
+    credential_entry()?.set_password(api_key)
+        .map_err(|error| format!("Could not save API key to the OS credential store: {error}"))?;
+    let mut runtime = state.0.lock().map_err(|_| "Runtime lock is poisoned".to_string())?;
+    runtime.request("provider.credential.set", json!({ "apiKey": api_key }))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn provider_delete_api_key(state: State<'_, RuntimeState>) -> Result<(), String> {
+    let entry = credential_entry()?;
+    let _ = entry.delete_credential();
+    let mut runtime = state.0.lock().map_err(|_| "Runtime lock is poisoned".to_string())?;
+    runtime.request("provider.credential.clear", json!({}))?;
+    Ok(())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
@@ -151,7 +267,13 @@ pub fn run() {
             app.manage(RuntimeState(Mutex::new(runtime)));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![runtime_request])
+        .invoke_handler(tauri::generate_handler![
+            runtime_request,
+            runtime_stream_request,
+            provider_credential_status,
+            provider_save_api_key,
+            provider_delete_api_key
+        ])
         .run(tauri::generate_context!())
         .expect("error while running RelayDesk desktop application");
 }

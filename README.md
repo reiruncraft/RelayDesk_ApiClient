@@ -1,50 +1,58 @@
 # RelayDesk — Personal AI Agent Desktop Platform
 
-Phase 0 foundation of the approved Personal AI Agent Desktop Platform specification (24 December 2026).
+RelayDesk is a local-first Windows desktop foundation for a multi-model AI workspace. The current source milestone includes **Phase 0 (desktop foundation)** and **Phase 1 (RelayRouter AI Chat Core)**. Later phases — Single Agent, MCP, Skills, Plugins, Workspace tools, and Multi-Agent — remain planned modules and are not represented as already working.
 
-**Current milestone:** Tauri 2 desktop shell, React + TypeScript + Tailwind frontend, managed local Node.js runtime, SQLite persistence, local settings, and runtime logs.
+## Phase 1 capabilities
 
-> Phase 0 is intentionally not an AI chat or agent release. RelayRouter, model switching, tool calling, MCP, skills, plugin installation, workspace editing, and Multi-Agent are later milestones. Their navigation items are roadmap placeholders, not implemented capabilities.
+- RelayRouter API key input, save, replace, and remove from **Settings → AI provider · RelayRouter**.
+- API key is stored in the operating system credential store (Windows Credential Manager on Windows), not in SQLite, app settings, `.env`, or logs.
+- Default OpenAI-compatible Base URL: `https://relayrouter.io/v1`.
+- Test connection and model discovery from `GET /v1/models`.
+- Select a default model and use it in AI Chat.
+- Stream completions from `POST /v1/chat/completions` using Server-Sent Events.
+- Persist conversations and messages in SQLite; each turn records the selected model.
 
 ## Stack
 
 - Desktop: Tauri 2 (Rust host)
-- Frontend: React 19.3, TypeScript, Vite 8, Tailwind CSS 4
-- Local backend: Node.js 22.16+ with TypeScript source, compiled to JavaScript for packaged builds
-- Database: SQLite through Node's built-in `node:sqlite` module
-- Runtime protocol: newline-delimited JSON over child-process stdin/stdout; runtime diagnostics go to a local log file
-- Persistence: Tauri app-data directory, `agent-platform.sqlite3`, and `logs/runtime.log`
+- Frontend: React 19 + TypeScript + Vite + Tailwind CSS
+- Local backend: managed Node.js 22 runtime, communicating with Tauri through newline-delimited JSON over stdin/stdout
+- Database: SQLite using Node's built-in `node:sqlite`
+- Secret storage: Rust `keyring` crate; Windows Credential Manager on Windows
+- Provider adapter: Node built-in `fetch`, OpenAI-compatible RelayRouter endpoints
 
-## Development prerequisites (Windows)
+## Windows prerequisites
 
 1. Windows 10/11 x64.
-2. Node.js 22.16 or newer (the Windows build script packages the latest Node 22 x64 executable), plus npm.
-3. Rust stable with the MSVC toolchain (`rustup` and the MSVC target).
-4. Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK.
+2. Node.js 22.16 or newer and npm.
+3. Rust stable with target `x86_64-pc-windows-msvc`.
+4. Visual Studio Build Tools with **Desktop development with C++**, MSVC x64/x86 tools, and a Windows 10/11 SDK.
 5. Microsoft Edge WebView2 Runtime.
-6. Git (recommended).
 
-Official setup references:
+Official setup:
 
-- https://v2.tauri.app/start/prerequisites/
-- https://rustup.rs/
-- https://visualstudio.microsoft.com/visual-cpp-build-tools/
-
-Run the prerequisite check:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\bootstrap-windows.ps1
-```
+- Tauri prerequisites: https://v2.tauri.app/start/prerequisites/
+- Rustup: https://rustup.rs/
+- Visual Studio C++ Build Tools: https://visualstudio.microsoft.com/visual-cpp-build-tools/
+- WebView2: https://developer.microsoft.com/microsoft-edge/webview2/
 
 ## One-click start on Windows
 
-1. Install the prerequisites listed below (Node.js 22.16+, Rust stable/MSVC, Visual Studio Build Tools with the Desktop development with C++ workload, Windows SDK, and WebView2 Runtime).
-2. Extract the project ZIP.
-3. Double-click `START.bat` in the project root.
+1. Extract the complete ZIP.
+2. Double-click `START.bat` in the project root.
+3. Keep the terminal open while RelayDesk is running.
 
-`START.bat` checks Node.js/npm and Rust/Cargo, installs npm dependencies on first launch, and starts `tauri dev`. Keep its terminal window open while using RelayDesk. It does not silently install system-wide prerequisites.
+The launcher checks Node/npm, Rust/Cargo, initializes the Visual Studio x64 build environment, installs npm dependencies when needed, and starts Tauri development mode. It does not silently install system-wide prerequisites.
 
-## Install and run in development
+If starting from a command prompt manually, initialize the MSVC environment first:
+
+```cmd
+call "D:\Development\Microsoft Visual Studio\18\BuildTools\Common7\Tools\VsDevCmd.bat" -arch=amd64 -host_arch=amd64
+cd /d "PATH_TO_EXTRACTED_PROJECT\personal-ai-agent-platform"
+START.bat
+```
+
+## Install and run manually
 
 ```powershell
 npm install
@@ -53,35 +61,30 @@ npm run check
 npm run tauri:dev
 ```
 
-The Tauri host starts the Node runtime as a managed child process. In development it uses the `node` executable from PATH; no separate runtime terminal or manually operated bridge is needed. Runtime requests use a small JSON-line protocol over stdin/stdout.
-
-To preview only the frontend in a browser (without the native backend):
-
-```powershell
-npm run dev
-```
-
-The browser preview will show the runtime as unavailable because the Tauri IPC host is not present.
-
-## Build Windows installers
+To build Windows installers:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 ```
 
-The script installs npm dependencies, runs runtime tests and the frontend type check, prepares the runtime resources, then invokes `tauri build`.
+Installer output is expected under `src-tauri/target/release/bundle/`.
 
-`prepare-runtime.ps1` compiles the TypeScript runtime to JavaScript, copies `main.js` and `core.js`, downloads the official Node.js 22 Windows x64 executable into `src-tauri/resources/runtime/node.exe`, and verifies the official SHA-256 checksum. The executable is a generated build resource and is intentionally not committed to Git. The release bundle contains the Node runtime, avoiding a separate Node installation on end-user machines. TypeScript stripping is used only for development and tests; packaged builds run compiled JavaScript.
+## Connect RelayRouter
 
-Installer output is expected under:
+1. Create an API key at https://relayrouter.io/dashboard.
+2. Open RelayDesk → **Settings** → **AI provider · RelayRouter**.
+3. Keep `https://relayrouter.io/v1` as the Base URL unless connecting to another OpenAI-compatible gateway.
+4. Paste the key and click **Save API key**.
+5. Click **Test connection**. The result reports the number of models available to that key.
+6. Open **AI Chat**, choose a model, and send a test prompt.
 
-```text
-src-tauri/target/release/bundle/
-```
+RelayRouter API reference: https://relayrouter.io/docs/api-reference
+
+The API key is saved natively by the Rust host. At startup, the host loads it from the OS credential store and passes it to the managed Node process over private stdio for in-memory use. The release bundle includes `main.js`, `core.js`, and `provider.js`. React receives only whether a key is configured; it cannot retrieve the saved value. Provider request parameters and credentials are not written to the runtime log.
 
 ## Runtime data
 
-The Rust host resolves the platform application-data directory and passes it to the managed Node process. The runtime creates:
+The database and logs live in the Tauri application data directory:
 
 ```text
 <AppData>/com.personalagent.relaydesk/
@@ -92,22 +95,19 @@ The Rust host resolves the platform application-data directory and passes it to 
     └── runtime.log
 ```
 
-The SQLite database currently stores app settings, schema migration metadata, and bounded app event summaries. Secrets are not used or stored in Phase 0. Later provider credentials must use secure OS credential storage; they must not be stored as plaintext in SQLite.
+SQLite stores appearance preferences, provider Base URL/default model, conversation metadata, messages, and bounded event summaries. It does **not** store provider API keys.
 
-## Runtime methods available in Phase 0
+## Current implementation boundaries
 
-The frontend can invoke the Rust command `runtime_request` with one of these methods:
+- Phase 1 implements direct RelayRouter chat, not agent tool execution.
+- Ask/Plan/Code/Agent/Debug policy, Single Agent loop, MCP, Skills, Plugin system, local workspace execution, and Multi-Agent remain in later phases.
+- Stop/cancel and automatic retry are not implemented in Phase 1.
+- The runtime serializes its IPC requests. While a streaming response is running, other runtime requests wait.
+- Real RelayRouter verification requires the user's own API key; mocked tests do not claim a live request succeeded.
 
-- `runtime.health`
-- `system.info`
-- `settings.get`
-- `settings.update` with `{ "patch": { ... } }`
-- `events.recent` with an optional `limit`
-- `app.log` with bounded `eventType` and `summary`
+## Tests and verification
 
-Settings are validated and persisted transactionally. Unknown keys and invalid values are rejected.
-
-## Tests
+Run:
 
 ```powershell
 npm run runtime:test
@@ -115,10 +115,6 @@ npm run check
 npm run build
 ```
 
-The built-in Node test suite covers the stdio protocol, database initialization, default settings, runtime health, setting validation, persistence across database reopen, event logging, and the 1,000-event retention limit. The runtime uses Node’s built-in `node:sqlite` API, which currently reports an experimental-feature warning on the Node 22 line; reassess its stability before a long-term production release.
+The runtime Node test suite currently contains 11 tests covering stdio, database settings, conversation persistence, provider URL validation, Bearer authentication, model normalization, SSE streaming, and credential-required behavior. See [`docs/PHASE-1-REPORT.md`](docs/PHASE-1-REPORT.md) and [`docs/PHASE-0-REPORT.md`](docs/PHASE-0-REPORT.md).
 
-## Current verification boundary
-
-This delivery was prepared in a Linux build container with Node.js 22.16.0. Runtime tests can be executed there, but Rust/Cargo and the Windows MSVC/WebView2 toolchain are not installed in that container. Therefore the Rust/Tauri native compilation and final Windows installer must be verified on a Windows development machine using the build script above. No Windows installer is claimed as already built.
-
-See [`docs/PHASE-0-REPORT.md`](docs/PHASE-0-REPORT.md) for the handoff and test report.
+The delivery container passed all 11 runtime tests and TypeScript/TSX syntax transpilation. Full npm typecheck/build, native Rust/Tauri compilation, Windows Credential Manager round-trip, installer verification, and a live RelayRouter API call still require verification on Windows with dependencies installed and the user's own API key.

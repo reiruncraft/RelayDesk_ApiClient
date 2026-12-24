@@ -35,6 +35,18 @@ test('managed runtime speaks newline-delimited JSON over stdio', async () => {
     const read = await send(3, 'settings.get');
     assert.equal(read.ok, true);
     assert.equal(read.result?.theme, 'light');
+
+    const credentialSet = await send(4, 'provider.credential.set', { apiKey: 'sk-protocol-test-123456' });
+    assert.equal(credentialSet.ok, true);
+    assert.equal(credentialSet.result?.configured, true);
+
+    const credentialStatus = await send(5, 'provider.credential.status');
+    assert.equal(credentialStatus.ok, true);
+    assert.equal(credentialStatus.result?.configured, true);
+
+    const credentialClear = await send(6, 'provider.credential.clear');
+    assert.equal(credentialClear.ok, true);
+    assert.equal(credentialClear.result?.configured, false);
   } finally {
     child.stdin.end();
     await new Promise<void>((resolve) => {

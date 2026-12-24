@@ -1,5 +1,6 @@
 import { createInterface } from 'node:readline';
 import { openRuntimeDatabase, handleRuntimeRequest, writeRuntimeLog } from './core.ts';
+import { handleProviderRequest } from './provider.ts';
 import type { RuntimeContext } from './core.ts';
 import type { DatabaseSync } from 'node:sqlite';
 
@@ -29,19 +30,39 @@ function respond(payload: Record<string, unknown>): void {
 }
 
 input.on('line', (line) => {
+  void dispatchLine(line);
+});
+
+async function dispatchLine(line: string): Promise<void> {
   let requestId: unknown = null;
+  let requestMethod: unknown = null;
   try {
     const request = JSON.parse(line) as { id?: unknown; method?: unknown; params?: unknown };
     requestId = request.id ?? null;
     if (typeof request.method !== 'string') throw new Error('Request method must be a string');
-    const result = handleRuntimeRequest(request.method, request.params, db!, context!);
+    requestMethod = request.method;
+    let result: unknown;
+    if (request.method.startsWith('provider.')) {
+      result = await handleProviderRequest(
+        request.method,
+        request.params,
+        (event) => respond({ id: requestId, event: event.event, data: event }),
+      );
+    } else {
+      result = handleRuntimeRequest(request.method, request.params, db!, context!);
+    }
     respond({ id: requestId, ok: true, result });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (context) writeRuntimeLog(context.dataDir, 'error', 'runtime.request.failed', { message });
+    // Do not log request parameters or credential values. Provider errors are normalized before reaching here.
+    if (context) {
+      const isProviderRequest = typeof requestMethod === 'string' && requestMethod.startsWith('provider.');
+      writeRuntimeLog(context.dataDir, 'error', isProviderRequest ? 'provider.request.failed' : 'runtime.request.failed',
+        isProviderRequest ? { method: requestMethod } : { message: message.slice(0, 500) });
+    }
     respond({ id: requestId, ok: false, error: { message } });
   }
-});
+}
 
 function shutdown(signal: string): void {
   if (shuttingDown) return;

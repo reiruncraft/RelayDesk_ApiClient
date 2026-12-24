@@ -1,4 +1,5 @@
 import { appendFileSync, mkdirSync, statSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
@@ -16,6 +17,8 @@ const DEFAULT_SETTINGS = {
   theme: 'dark',
   accentColor: '#a78bfa',
   reduceMotion: false,
+  providerBaseUrl: 'https://relayrouter.io/v1',
+  defaultModel: '',
 } as const;
 
 const ALLOWED_SETTINGS = new Set(Object.keys(DEFAULT_SETTINGS));
@@ -41,6 +44,19 @@ function validateSetting(key: string, value: unknown): void {
   }
   if (key === 'reduceMotion' && typeof value !== 'boolean') {
     throw new Error('reduceMotion must be a boolean');
+  }
+  if (key === 'providerBaseUrl') {
+    if (typeof value !== 'string' || value.length > 500 || value.trim().length === 0) {
+      throw new Error('providerBaseUrl must be a non-empty URL string.');
+    }
+    let parsed: URL;
+    try { parsed = new URL(value.trim()); } catch { throw new Error('providerBaseUrl must be a valid URL.'); }
+    const localHttp = parsed.protocol === 'http:' && ['localhost', '127.0.0.1', '::1'].includes(parsed.hostname);
+    if (parsed.protocol !== 'https:' && !localHttp) throw new Error('providerBaseUrl must use HTTPS, except localhost.');
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) throw new Error('providerBaseUrl cannot contain credentials, query parameters, or fragments.');
+  }
+  if (key === 'defaultModel' && (typeof value !== 'string' || value.length > 300)) {
+    throw new Error('defaultModel must be a string no longer than 300 characters.');
   }
 }
 
@@ -68,10 +84,27 @@ export function openRuntimeDatabase(dataDir: string): { db: DatabaseSync; contex
       summary TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS conversations (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      model_id TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      role TEXT NOT NULL CHECK(role IN ('system', 'user', 'assistant')),
+      content TEXT NOT NULL,
+      model_id TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_messages_conversation_created ON messages(conversation_id, created_at);
   `);
 
   const migration = db.prepare('INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)');
   migration.run(1, nowIso());
+  migration.run(2, nowIso());
 
   const insertDefault = db.prepare('INSERT OR IGNORE INTO settings(key, value_json, updated_at) VALUES (?, ?, ?)');
   for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
@@ -82,7 +115,7 @@ export function openRuntimeDatabase(dataDir: string): { db: DatabaseSync; contex
     dataDir,
     dbPath,
     startedAt: Date.now(),
-    appVersion: '0.1.0',
+    appVersion: '0.2.0',
   };
   writeRuntimeLog(dataDir, 'info', 'runtime.database.opened', { database: dbPath });
   return { db, context };
@@ -155,6 +188,48 @@ export function handleRuntimeRequest(
         throw error;
       }
       return handleRuntimeRequest('settings.get', {}, db, context);
+    }
+
+    case 'conversations.list': {
+      return db.prepare(`SELECT id, title, model_id AS modelId, created_at AS createdAt, updated_at AS updatedAt
+        FROM conversations ORDER BY updated_at DESC LIMIT 100`).all();
+    }
+
+    case 'conversation.create': {
+      const id = typeof input.id === 'string' && input.id.length <= 100 ? input.id : randomUUID();
+      const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim().slice(0, 80) : 'New conversation';
+      const modelId = typeof input.modelId === 'string' ? input.modelId.slice(0, 300) : '';
+      const timestamp = nowIso();
+      db.prepare('INSERT INTO conversations(id, title, model_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .run(id, title, modelId, timestamp, timestamp);
+      return { id, title, modelId, createdAt: timestamp, updatedAt: timestamp };
+    }
+
+    case 'conversation.messages': {
+      const conversationId = typeof input.conversationId === 'string' ? input.conversationId : '';
+      if (!conversationId) throw new Error('conversationId is required.');
+      return db.prepare(`SELECT id, conversation_id AS conversationId, role, content, model_id AS modelId, created_at AS createdAt
+        FROM messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT 1000`).all(conversationId);
+    }
+
+    case 'message.append': {
+      const conversationId = typeof input.conversationId === 'string' ? input.conversationId : '';
+      const role = typeof input.role === 'string' ? input.role : '';
+      const content = typeof input.content === 'string' ? input.content : '';
+      const modelId = typeof input.modelId === 'string' ? input.modelId.slice(0, 300) : '';
+      if (!conversationId || !['system', 'user', 'assistant'].includes(role)) throw new Error('A valid conversationId and message role are required.');
+      if (!content.trim() || content.length > 200_000) throw new Error('Message content must contain 1 to 200,000 characters.');
+      const exists = db.prepare('SELECT id, title FROM conversations WHERE id = ?').get(conversationId) as { id: string; title: string } | undefined;
+      if (!exists) throw new Error('Conversation was not found.');
+      const id = randomUUID();
+      const timestamp = nowIso();
+      db.prepare('INSERT INTO messages(id, conversation_id, role, content, model_id, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, conversationId, role, content, modelId, timestamp);
+      const nextTitle = exists.title === 'New conversation' && role === 'user'
+        ? content.replace(/\s+/g, ' ').trim().slice(0, 58) || 'New conversation' : exists.title;
+      db.prepare("UPDATE conversations SET title = ?, model_id = CASE WHEN ? = '' THEN model_id ELSE ? END, updated_at = ? WHERE id = ?")
+        .run(nextTitle, modelId, modelId, timestamp, conversationId);
+      return { id, conversationId, role, content, modelId, createdAt: timestamp, title: nextTitle };
     }
 
     case 'events.recent': {
